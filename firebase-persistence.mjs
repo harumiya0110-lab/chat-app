@@ -247,39 +247,59 @@ async function saveMediaAsset(entry) {
 
   // 本体チャンクを読み戻すために必要な情報を、先に1つのメタデータ文書へ保存します。
   const fields = Object.fromEntries(Object.entries(metadata).map(([key, value]) => [key, firestoreValue(value)]));
-  await firestoreMediaRequest(mediaAssetDocumentPath(id), {
-    method: 'PATCH',
-    body: JSON.stringify({ fields })
-  }, `${id}/metadata`);
 
-  // 1本の巨大なFirestore書き込みに依存せず、256KiB（262,144バイト）単位のチャンクを少数並列で保存します。
-  // 同時に実行する保存workerの上限。チャンク数が6未満なら、その数だけ起動します。
-  const concurrency = 6;
-  let nextIndex = 0;
-  // 各workerが共有のnextIndexを進めながら、未処理のチャンクを1つずつ担当します。
-  const worker = async () => {
-    while (true) {
-      const index = nextIndex++;
-      if (index >= chunkCount) return;
-      const start = index * FIRESTORE_MEDIA_CHUNK_BYTES;
-      const chunk = buffer.subarray(start, Math.min(buffer.length, start + FIRESTORE_MEDIA_CHUNK_BYTES));
-      const chunkId = String(index).padStart(6, '0');
-      await firestoreMediaRequest(mediaChunkCollectionPath(id) + '/' + chunkId, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          fields: {
-            index: firestoreValue(index),
-            dataBase64: firestoreValue(chunk.toString('base64'))
-          }
-        })
-      }, `${id}/chunk-${index}`);
+  try {
+    // 本体チャンクを読み戻すために必要な情報を、先に1つのメタデータ文書へ保存します。
+    await firestoreMediaRequest(mediaAssetDocumentPath(id), {
+      method: 'PATCH',
+      body: JSON.stringify({ fields })
+    }, `${id}/metadata`);
+
+    // 1本の巨大なFirestore書き込みに依存せず、256KiB（262,144バイト）単位のチャンクを少数並列で保存します。
+    // 同時に実行する保存workerの上限。チャンク数が6未満なら、その数だけ起動します。
+    const concurrency = 6;
+    let nextIndex = 0;
+    // 各workerが共有のnextIndexを進めながら、未処理のチャンクを1つずつ担当します。
+    const worker = async () => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= chunkCount) return;
+        const start = index * FIRESTORE_MEDIA_CHUNK_BYTES;
+        const chunk = buffer.subarray(start, Math.min(buffer.length, start + FIRESTORE_MEDIA_CHUNK_BYTES));
+        const chunkId = String(index).padStart(6, '0');
+        await firestoreMediaRequest(mediaChunkCollectionPath(id) + '/' + chunkId, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            fields: {
+              index: firestoreValue(index),
+              dataBase64: firestoreValue(chunk.toString('base64'))
+            }
+          })
+        }, `${id}/chunk-${index}`);
+      }
+    };
+
+    // Promise.all()は最初の失敗時にすぐrejectするため、ここではallSettledで全workerの終了を待ちます。
+    // 他のworkerが保存を続けている最中に削除を始めると、削除後にチャンクが再作成されるためです。
+    const workerResults = await Promise.allSettled(
+      Array.from({ length: Math.min(concurrency, chunkCount) }, () => worker())
+    );
+    const failedWorker = workerResults.find(result => result.status === 'rejected');
+    if (failedWorker) throw failedWorker.reason;
+
+    console.log(`[firebase] media save complete: id=${id} bytes=${buffer.length} chunks=${chunkCount}`);
+    return true;
+  } catch (error) {
+    // メタデータや一部チャンクだけが残らないよう、全workerの終了後に保存途中のデータを削除します。
+    try {
+      await deleteMediaAsset(id);
+      console.warn(`[firebase] incomplete media asset cleaned up: id=${id}`);
+    } catch (cleanupError) {
+      // 元の保存エラーを隠さず、削除に失敗したことも別に記録します。
+      console.error(`[firebase] incomplete media cleanup failed: id=${id}`, cleanupError);
     }
-  };
-  // すべてのworkerが担当チャンクの保存を終えるまで待機します。
-  await Promise.all(Array.from({ length: Math.min(concurrency, chunkCount) }, () => worker()));
-
-  console.log(`[firebase] media save complete: id=${id} bytes=${buffer.length} chunks=${chunkCount}`);
-  return true;
+    throw error;
+  }
 }
 
 /**
