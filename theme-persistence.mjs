@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getPoints } from './points-persistence.mjs';
+import { getPoints, purchaseWithPoints } from './points-persistence.mjs';
 
 const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 let serviceAccount = null;
@@ -216,11 +216,12 @@ async function saveStateToFirestore(username, state) {
   if (!enabled) return;
   const safeUsername = encodeURIComponent(String(username));
   const clean = cloneState(state);
-  await firestoreRequest('save', `/regionalPoints/${safeUsername}?updateMask.fieldPaths=points&updateMask.fieldPaths=themes&updateMask.fieldPaths=currentTheme&updateMask.fieldPaths=chatColors&updateMask.fieldPaths=currentChatColor`, {
+  // ポイント残高はpoints-persistence側が管理するため、テーマ保存からは更新しません。
+  // 購入時のポイント減算とテーマ所有情報はpurchaseWithPoints()で一括更新します。
+  await firestoreRequest('save', `/regionalPoints/${safeUsername}?updateMask.fieldPaths=themes&updateMask.fieldPaths=currentTheme&updateMask.fieldPaths=chatColors&updateMask.fieldPaths=currentChatColor`, {
     method: 'PATCH',
     body: JSON.stringify({
       fields: {
-        points: firestoreValue(clean.points),
         themes: firestoreValue(clean.themes),
         currentTheme: firestoreValue(clean.currentTheme),
         chatColors: firestoreValue(clean.chatColors),
@@ -235,6 +236,11 @@ async function saveStateToFirestore(username, state) {
 // 同じユーザーの前回保存が終わってから次の保存を実行し、古い状態で新しい状態を上書きする競合を抑えます。
 // 保存処理はキューに登録して呼び出し元へ戻る構成で、失敗した場合はログへ記録します。
 // withUserLock()と同様、このキューも現在のサーバープロセス内でのみ有効です。
+async function waitForQueuedStateWrites(username) {
+  const pending = writeQueues.get(String(username));
+  if (pending) await pending.catch(() => {});
+}
+
 function queueSave(username, state) {
   const key = String(username);
   const snapshot = cloneState(state);
@@ -286,17 +292,13 @@ async function exchangeTheme(socket, themeId, ack) {
   return withUserLock(username, async () => {
     console.log(`[theme-exchange] exchange-theme start user=${username} theme=${themeId}`);
     try {
+      await waitForQueuedStateWrites(username);
       const state = await loadState(username);
-      // ポイント機能側がログイン・投稿などで残高を更新すると、
-      // テーマ側のキャッシュに古い残高が残ることがあります。
-      // 交換直前はポイント機能の最新残高を正として判定します。
-      try {
-        state.points = Math.max(0, Math.floor(Number(await getPoints(username) || 0)));
-      } catch (error) {
-        console.error('[theme-exchange] latest points load failed:', error.message);
-      }
+      state.points = Math.max(0, Math.floor(Number(await getPoints(username) || 0)));
+
       if (state.themes.includes(themeId)) {
         state.currentTheme = themeId;
+        state.currentChatColor = themeId;
         queueSave(username, state);
         emitState(socket, username, state);
         if (typeof ack === 'function') ack({ ok: true, alreadyOwned: true, ...state });
@@ -304,18 +306,30 @@ async function exchangeTheme(socket, themeId, ack) {
       }
 
       const cost = Number(THEME_CATALOG[themeId].cost || 0);
-      if (state.points < cost) return ackFail(ack, 'insufficient-points', { points: state.points, cost });
-
       const nextState = {
         ...state,
-        points: state.points - cost,
         themes: [...state.themes, themeId],
         currentTheme: themeId,
+        chatColors: [...new Set([...state.chatColors, themeId])],
         currentChatColor: themeId
       };
 
-      // UIへの応答をFirestore保存より先に返し、Firestoreの一時的な遅延で交換がタイムアウトしないようにします。
-      queueSave(username, nextState);
+      // 残高確認・ポイント減算・テーマ所有情報の保存をFirestoreトランザクションで一括実行します。
+      const purchase = await purchaseWithPoints(username, cost, {
+        themes: nextState.themes,
+        currentTheme: nextState.currentTheme,
+        chatColors: nextState.chatColors,
+        currentChatColor: nextState.currentChatColor
+      });
+      if (!purchase.ok) {
+        return ackFail(ack, purchase.reason || 'insufficient-points', {
+          points: purchase.points,
+          cost
+        });
+      }
+
+      nextState.points = purchase.points;
+      stateCache.set(username, cloneState(nextState));
       emitState(socket, username, nextState);
       if (typeof ack === 'function') ack({ ok: true, purchased: true, cost, ...nextState });
       console.log(`[theme-exchange] exchange-theme accepted user=${username} theme=${themeId}`);
@@ -333,6 +347,7 @@ async function selectTheme(socket, themeId, ack) {
   return withUserLock(username, async () => {
     try {
       const state = await loadState(username);
+      state.points = Math.max(0, Math.floor(Number(await getPoints(username) || 0)));
       if (!state.themes.includes(themeId)) return ackFail(ack, 'not-owned');
       state.currentTheme = themeId;
       state.currentChatColor = themeId;
@@ -353,15 +368,13 @@ async function exchangeChatColor(socket, colorId, ack) {
   return withUserLock(username, async () => {
     console.log(`[theme-exchange] exchange-chat-color start user=${username} color=${colorId}`);
     try {
+      await waitForQueuedStateWrites(username);
       const state = await loadState(username);
-      // チャット色交換でも、交換直前の最新地域ポイントを利用します。
-      try {
-        state.points = Math.max(0, Math.floor(Number(await getPoints(username) || 0)));
-      } catch (error) {
-        console.error('[theme-exchange] latest points load failed:', error.message);
-      }
+      state.points = Math.max(0, Math.floor(Number(await getPoints(username) || 0)));
+
       if (state.chatColors.includes(colorId)) {
         state.currentChatColor = colorId;
+        state.currentTheme = colorId;
         queueSave(username, state);
         emitState(socket, username, state);
         if (typeof ack === 'function') ack({ ok: true, alreadyOwned: true, ...state });
@@ -369,17 +382,30 @@ async function exchangeChatColor(socket, colorId, ack) {
       }
 
       const cost = Number(CHAT_COLOR_CATALOG[colorId].cost || 0);
-      if (state.points < cost) return ackFail(ack, 'insufficient-points', { points: state.points, cost });
-
       const nextState = {
         ...state,
-        points: state.points - cost,
-        themes: [...state.themes, colorId],
+        themes: [...new Set([...state.themes, colorId])],
         currentTheme: colorId,
         chatColors: [...state.chatColors, colorId],
         currentChatColor: colorId
       };
-      queueSave(username, nextState);
+
+      // ポイント減算とチャット色の所有情報を同じFirestoreトランザクションで保存します。
+      const purchase = await purchaseWithPoints(username, cost, {
+        themes: nextState.themes,
+        currentTheme: nextState.currentTheme,
+        chatColors: nextState.chatColors,
+        currentChatColor: nextState.currentChatColor
+      });
+      if (!purchase.ok) {
+        return ackFail(ack, purchase.reason || 'insufficient-points', {
+          points: purchase.points,
+          cost
+        });
+      }
+
+      nextState.points = purchase.points;
+      stateCache.set(username, cloneState(nextState));
       emitState(socket, username, nextState);
       if (typeof ack === 'function') ack({ ok: true, purchased: true, cost, ...nextState });
       console.log(`[theme-exchange] exchange-chat-color accepted user=${username} color=${colorId}`);
@@ -397,6 +423,7 @@ async function selectChatColor(socket, colorId, ack) {
   return withUserLock(username, async () => {
     try {
       const state = await loadState(username);
+      state.points = Math.max(0, Math.floor(Number(await getPoints(username) || 0)));
       if (!state.chatColors.includes(colorId)) return ackFail(ack, 'not-owned');
       state.currentChatColor = colorId;
       state.currentTheme = colorId;
@@ -417,6 +444,7 @@ export async function initializeThemeForSocket(socket, username) {
 
   try {
     const state = await loadState(cleanUsername);
+    state.points = Math.max(0, Math.floor(Number(await getPoints(cleanUsername) || 0)));
     // 初回ログインの地域ポイント表示は points-persistence 側を正とします。
     emitState(socket, cleanUsername, state, { syncPoints: false });
     console.log(`[theme-exchange] state initialized user=${cleanUsername} points=${state.points}`);
