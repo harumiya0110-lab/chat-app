@@ -243,9 +243,17 @@ function createTransactionUpdate(path, values, currentDocument = null) {
   const fields = Object.fromEntries(
     Object.entries(values).map(([key, value]) => [key, firestoreValue(value)])
   );
+  // REST URLでは文書IDをURLエンコードしますが、Write.nameは実際の文書パス（デコード済みID）を指定します。
+  const resourcePath = String(path).split('/').map(segment => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  }).join('/');
   const write = {
     update: {
-      name: `projects/${projectId}/databases/(default)/documents${path}`,
+      name: `projects/${projectId}/databases/(default)/documents${resourcePath}`,
       fields
     },
     updateMask: { fieldPaths: Object.keys(values) }
