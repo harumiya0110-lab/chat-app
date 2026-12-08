@@ -249,7 +249,7 @@ async function saveMediaAsset(entry) {
     body: JSON.stringify({ fields })
   }, `${id}/metadata`);
 
-  // 1本の巨大なFirestore書き込みに依存せず、256KB単位のチャンクを少数並列で保存します。
+  // 1本の巨大なFirestore書き込みに依存せず、256KiB（262,144バイト）単位のチャンクを少数並列で保存します。
   // 同時に実行する保存workerの上限。チャンク数が6未満なら、その数だけ起動します。
   const concurrency = 6;
   let nextIndex = 0;
