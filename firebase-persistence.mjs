@@ -278,6 +278,12 @@ async function saveMediaAsset(entry) {
   return true;
 }
 
+/**
+ * 【分割データの復元】
+ * 保存時のメタデータを読み、Firestoreのチャンク一覧をページ単位で取得します。
+ * チャンク番号で並べ直し、個数・番号の連続性・結合後のバイト数を検査してからBufferへ戻します。
+ * 検査に合わない場合はエラーにし、不完全な画像・動画を正常なデータとして返さないようにします。
+ */
 async function loadMediaAsset(id) {
   if (!enabled || !id) return null;
   const safeId = String(id).trim();
