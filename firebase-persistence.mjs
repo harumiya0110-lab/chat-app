@@ -173,6 +173,7 @@ async function firestoreRequest(path, options = {}) {
 
 
 
+// Firestoreへ保存する画像・動画データの分割サイズ。256KiB = 262,144バイトです。
 const FIRESTORE_MEDIA_CHUNK_BYTES = 256 * 1024;
 
 function mediaAssetDocumentPath(id) {
@@ -190,6 +191,9 @@ function bufferFromValue(value) {
   return null;
 }
 
+// Firestoreへのメディア書き込みを行う関数。
+// 通信エラー・408・429・5xxの場合、初回を含めて最大5回試行（再試行は最大4回）します。
+// 再試行の待ち時間は300ms、600ms、1,200ms、2,400msと段階的に延ばします。
 async function firestoreMediaRequest(path, options = {}, label = 'media') {
   const maxAttempts = 5;
   let lastError = null;
@@ -209,6 +213,11 @@ async function firestoreMediaRequest(path, options = {}, label = 'media') {
   throw lastError || new Error('Firestore media write failed');
 }
 
+// 写真・動画をFirestoreへ保存する関数です。
+// 1つの大きなデータとして送らず、256KiB（262,144バイト）ごとのチャンクに分割します。
+// 分割したチャンクは最大6つのworkerで並列保存し、保存処理の効率化を図ります。
+// 各チャンクの保存には上のfirestoreMediaRequest()を使い、対象の通信エラー時は再試行します。
+// 読み込み時はloadMediaAsset()でチャンクの個数・順番・合計サイズを確認してから結合します。
 async function saveMediaAsset(entry) {
   if (!enabled || !entry?.id) return false;
 
@@ -216,6 +225,7 @@ async function saveMediaAsset(entry) {
   if (!buffer?.length) return false;
 
   const id = String(entry.id).trim().slice(0, 120);
+  // 元データのサイズから、必要なチャンク数を計算します。
   const chunkCount = Math.ceil(buffer.length / FIRESTORE_MEDIA_CHUNK_BYTES);
   console.log(`[firebase] media save start: id=${id} type=${entry.type} bytes=${buffer.length} chunks=${chunkCount}`);
   const thumbnailBuffer = bufferFromValue(entry.thumbnailBytes);
@@ -240,6 +250,7 @@ async function saveMediaAsset(entry) {
   }, `${id}/metadata`);
 
   // 1本の巨大なFirestore書き込みに依存せず、256KB単位のチャンクを少数並列で保存します。
+  // 同時に実行する保存workerの上限。チャンク数が6未満なら、その数だけ起動します。
   const concurrency = 6;
   let nextIndex = 0;
   const worker = async () => {
@@ -260,6 +271,7 @@ async function saveMediaAsset(entry) {
       }, `${id}/chunk-${index}`);
     }
   };
+  // すべてのworkerが担当チャンクの保存を終えるまで待機します。
   await Promise.all(Array.from({ length: Math.min(concurrency, chunkCount) }, () => worker()));
 
   console.log(`[firebase] media save complete: id=${id} bytes=${buffer.length} chunks=${chunkCount}`);
@@ -292,13 +304,16 @@ async function loadMediaAsset(id) {
       pageToken = String(result?.nextPageToken || '');
     } while (pageToken);
 
+    // 取得順が保証されない場合に備え、チャンク番号順に並べ直します。
     chunks.sort((a, b) => a.index - b.index);
+    // チャンク数と番号の連続性を確認し、欠損・重複・順番の異常を検出します。
     if (chunks.length !== chunkCount || chunks.some((chunk, index) => chunk.index !== index)) {
       throw new Error('Firestoreメディアチャンクが不足しています');
     }
 
     const buffer = Buffer.concat(chunks.map(chunk => Buffer.from(chunk.dataBase64, 'base64')));
     const expectedSize = Math.max(0, Number(metadata.size) || 0);
+    // 結合後のバイト数が保存時のサイズと一致するか確認します。
     if (!expectedSize || buffer.length !== expectedSize) {
       throw new Error('Firestoreメディアサイズが一致しません');
     }
