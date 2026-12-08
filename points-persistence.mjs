@@ -261,6 +261,11 @@ async function awardDailyLoginPoints(username) {
  * 日本時間の日付を基準に当日の利用回数を確認し、上限を超えていない場合だけポイントを更新します。
  * 戻り値には付与ポイントと履歴登録・画面通知に使う識別情報を含めます。
  */
+// 【見どころ：利用状況に応じた地域ポイントの自動計算】
+// awardUsagePoints() は、投稿者・投稿種別・日付ごとの利用回数を確認して付与ポイントを決めます。
+// 地図投稿は1回5pt（1日最大3回）、通常チャット投稿は1回1pt（1日最大5回）です。
+// 日付判定には日本時間の年月日キーを使い、日付が変わると当日の回数を0から数え直します。
+// 上限に達している場合はポイントを加算せず、付与結果を呼び出し元へ返します。
 async function awardUsagePoints(username, type, messageId = '') {
   if (!username) return { earned: 0, points: 0 };
 
@@ -339,6 +344,11 @@ async function markHelpConfirmed(messageId, helperUsername, confirmedUsers) {
  * 実装上の注意：ポイント更新と確認済みユーザーの保存は別々のFirestoreリクエストです。
  * 同時に同じ確認処理が走った場合まで厳密に一度だけにするには、Firestoreトランザクション等が別途必要です。
  */
+// 【見どころ：助け合いの確認とポイント付与】
+// confirmHelp() は、助け合い投稿の作成者が「実際に手伝ってくれた人」を確認するサーバー側処理です。
+// 投稿の存在、投稿種別、確認者が投稿者本人か、相手が「手伝える」と登録済みかを順番に検証します。
+// すでに確認済みの相手には、同じ確認操作で再加算しないよう既存の確認者一覧を調べます。
+// 条件を満たした場合は20ptを加算し、確認者一覧と関係する画面へSocket.IOイベントを送ります。
 async function confirmHelp(socket, payload = {}, ack) {
   const ownerUsername = socket.__regionalPointsUsername || '';
   const id = typeof payload.id === 'string' ? payload.id.trim() : '';
@@ -387,6 +397,9 @@ async function confirmHelp(socket, payload = {}, ack) {
       return;
     }
 
+    // 現在の残高を取得して、助け合い確認の20ptを加算します。
+    // 注意：残高更新と確認者一覧の保存は別々のFirestore書き込みです。
+    // 同時リクエストまで含む厳密な二重付与防止には、Firestoreトランザクション等で一体化する余地があります。
     const currentPoints = await getPoints(helperUsername);
     const newPoints = currentPoints + POINTS_PER_HELP;
     await setPoints(helperUsername, newPoints);
@@ -426,9 +439,13 @@ async function confirmHelp(socket, payload = {}, ack) {
 // 有効な緯度・経度を持つ投稿は地図投稿、それ以外は通常チャットとしてポイント計算へ渡します。
 // 最後に元のemitを呼び出すため、既存のメッセージ配信処理もそのまま実行されます。
 // この方法はSocket.IOサーバーのprototype全体に作用するため、イベントの入口を一か所で監視する設計です。
-// receive-message は「普段の利用」のポイント対象です。
+// 【見どころ：Socket.IOイベントを利用したポイント自動付与】
+// サーバーが receive-message を送信するタイミングを検知し、投稿データに位置情報があれば地図投稿、
+// なければ通常チャットとして判定してawardUsagePoints()を呼び出します。
+// ポイント更新後は emitPointAward() から利用者へ通知し、最後に元のemit()も通常どおり実行します。
 // Firebase履歴読み込みなどで再表示されるメッセージは receive-message を通らないため、
-// 過去投稿の読み込みでポイントが二重加算されることはありません。
+// 過去投稿の読み込みでポイントが二重加算されることを避けています。
+// ※ Socket.IOのprototypeを拡張する方法なので、イベント処理全体に影響しないか注意して管理します。
 if (!SocketIOServer.prototype.__regionalPointsEmitPatched) {
   const originalServerEmit = SocketIOServer.prototype.emit;
   SocketIOServer.prototype.emit = function(eventName, ...args) {
@@ -448,6 +465,9 @@ if (!SocketIOServer.prototype.__regionalPointsEmitPatched) {
   SocketIOServer.prototype.__regionalPointsEmitPatched = true;
 }
 
+// 接続時のイベント登録を包み込み、「手伝える」操作の事前チェックと
+// 「助け合い確認」「ポイントランキング」のサーバーイベントを追加登録します。
+// toggle-helpでは、ログイン中のユーザー情報と投稿内容をサーバー側で確認してから元の処理へ渡します。
 const originalServerOn = SocketIOServer.prototype.on;
 SocketIOServer.prototype.on = function(eventName, listener) {
   if (eventName !== 'connection') return originalServerOn.call(this, eventName, listener);
