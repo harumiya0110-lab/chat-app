@@ -149,6 +149,12 @@ async function getPointAccount(username) {
  * 同じユーザーの履歴取得が同時に複数回要求された場合は、進行中のPromiseを共有して取得を一本化します。
  * force=true の場合はキャッシュを使わず、Firestoreから最新履歴を取り直します。
  */
+// 【見どころ：履歴キャッシュと同時リクエストの集約】
+// loadHistory() はFirestoreからポイント履歴を取得し、画面表示用の形式に整えて返します。
+// 取得結果は60秒間キャッシュし、その間の再アクセスではFirestoreへ再問い合わせしません。
+// 同じユーザーの取得処理がすでに進行中ならhistoryPromises内のPromiseを共有し、
+// 複数の画面・処理から同時に呼ばれても同じ履歴を重複取得しないようにします。
+// force=trueの場合はキャッシュや進行中処理を使わず、新しい履歴を取り直します。
 async function loadHistory(username, { force = false } = {}) {
   if (!enabled || !username) return [];
   const cleanUsername = String(username).trim();
@@ -194,6 +200,8 @@ async function loadHistory(username, { force = false } = {}) {
   return (await fetchPromise).map(item => ({ ...item }));
 }
 
+// Socket.IOの接続・ポイント更新イベントと履歴保存を結び付ける登録処理です。
+// ポイントが加算されたら古いキャッシュを破棄し、履歴を書き込んでから再度キャッシュを無効化します。
 export function registerPointsHistory(io) {
   if (!io || io.__pointsHistoryRegistered) return;
   io.__pointsHistoryRegistered = true;
