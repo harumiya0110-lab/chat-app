@@ -212,22 +212,28 @@ async function loadState(username) {
   return cloneState(await loadPromise);
 }
 
-async function saveStateToFirestore(username, state) {
+async function saveStateToFirestore(username, state, fieldNames = ['currentTheme', 'currentChatColor']) {
   if (!enabled) return;
   const safeUsername = encodeURIComponent(String(username));
   const clean = cloneState(state);
+  const allFields = {
+    themes: clean.themes,
+    currentTheme: clean.currentTheme,
+    chatColors: clean.chatColors,
+    currentChatColor: clean.currentChatColor
+  };
+  const selectedFields = Object.fromEntries(
+    fieldNames.filter(key => Object.hasOwn(allFields, key)).map(key => [key, firestoreValue(allFields[key])])
+  );
+  const selectedNames = Object.keys(selectedFields);
+  if (!selectedNames.length) return;
+
   // ポイント残高はpoints-persistence側が管理するため、テーマ保存からは更新しません。
-  // 購入時のポイント減算とテーマ所有情報はpurchaseWithPoints()で一括更新します。
-  await firestoreRequest('save', `/regionalPoints/${safeUsername}?updateMask.fieldPaths=themes&updateMask.fieldPaths=currentTheme&updateMask.fieldPaths=chatColors&updateMask.fieldPaths=currentChatColor`, {
+  // 選択切り替えでは現在選択中のIDだけを書き、他端末で追加された所有テーマを上書きしないようにします。
+  const updateMask = selectedNames.map(key => `updateMask.fieldPaths=${encodeURIComponent(key)}`).join('&');
+  await firestoreRequest('save', `/regionalPoints/${safeUsername}?${updateMask}`, {
     method: 'PATCH',
-    body: JSON.stringify({
-      fields: {
-        themes: firestoreValue(clean.themes),
-        currentTheme: firestoreValue(clean.currentTheme),
-        chatColors: firestoreValue(clean.chatColors),
-        currentChatColor: firestoreValue(clean.currentChatColor)
-      }
-    })
+    body: JSON.stringify({ fields: selectedFields })
   });
 }
 
@@ -241,9 +247,10 @@ async function waitForQueuedStateWrites(username) {
   if (pending) await pending.catch(() => {});
 }
 
-function queueSave(username, state) {
+function queueSave(username, state, fieldNames = ['currentTheme', 'currentChatColor']) {
   const key = String(username);
   const snapshot = cloneState(state);
+  const selectedFields = [...fieldNames];
   stateCache.set(key, snapshot);
 
   const previous = writeQueues.get(key) || Promise.resolve();
@@ -251,7 +258,7 @@ function queueSave(username, state) {
     .catch(() => {})
     .then(async () => {
       try {
-        await saveStateToFirestore(key, snapshot);
+        await saveStateToFirestore(key, snapshot, selectedFields);
         console.log(`[theme-exchange] firestore save complete user=${key}`);
       } catch (error) {
         console.error(`[theme-exchange] firestore save failed user=${key}:`, error.message);
