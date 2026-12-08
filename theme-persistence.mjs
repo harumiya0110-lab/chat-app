@@ -52,6 +52,10 @@ function cloneState(state = DEFAULT_STATE) {
   };
 }
 
+// 【見どころ：同じユーザーの処理を順番に実行するロック】
+// withUserLock() は、同じユーザーに対するテーマ交換などの処理が同時に重ならないようにします。
+// 先に登録されたPromiseの完了後に次のtaskを実行するため、処理順を保ちやすくなります。
+// このロックはサーバープロセス内のMapで管理するため、複数インスタンス間の排他制御ではありません。
 function withUserLock(username, task) {
   const key = String(username);
   const previous = operationLocks.get(key) || Promise.resolve();
@@ -226,6 +230,11 @@ async function saveStateToFirestore(username, state) {
   });
 }
 
+// 【見どころ：ユーザー別のFirestore保存キュー】
+// queueSave() は状態のスナップショットを作り、ユーザーごとの保存キューへ追加します。
+// 同じユーザーの前回保存が終わってから次の保存を実行し、古い状態で新しい状態を上書きする競合を抑えます。
+// 保存処理はキューに登録して呼び出し元へ戻る構成で、失敗した場合はログへ記録します。
+// withUserLock()と同様、このキューも現在のサーバープロセス内でのみ有効です。
 function queueSave(username, state) {
   const key = String(username);
   const snapshot = cloneState(state);
