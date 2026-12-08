@@ -213,11 +213,13 @@ async function firestoreMediaRequest(path, options = {}, label = 'media') {
   throw lastError || new Error('Firestore media write failed');
 }
 
-// 写真・動画をFirestoreへ保存する関数です。
-// 1つの大きなデータとして送らず、256KiB（262,144バイト）ごとのチャンクに分割します。
-// 分割したチャンクは最大6つのworkerで並列保存し、保存処理の効率化を図ります。
-// 各チャンクの保存には上のfirestoreMediaRequest()を使い、対象の通信エラー時は再試行します。
-// 読み込み時はloadMediaAsset()でチャンクの個数・順番・合計サイズを確認してから結合します。
+// 【見どころ：写真・動画の分割保存】
+// saveMediaAsset() は、画像・動画のバイナリデータをFirestoreへ永続保存する関数です。
+// ① ファイル情報（投稿ID・種類・元サイズ・チャンク数など）をメタデータとして先に保存します。
+// ② 本体データを256KiB（262,144バイト）ずつに分割し、チャンク番号を付けて保存します。
+// ③ 最大6つのworkerで別々のチャンクを並列処理し、Promise.all()ですべての完了を待ちます。
+// ④ 各書き込みはfirestoreMediaRequest()を通すため、対象の通信エラー時には再試行されます。
+// 読み込み側のloadMediaAsset()では、チャンクの欠損・順番・合計サイズも検査します。
 async function saveMediaAsset(entry) {
   if (!enabled || !entry?.id) return false;
 
@@ -243,6 +245,7 @@ async function saveMediaAsset(entry) {
     createdAt: new Date(Number(entry.createdAt) || Date.now()).toISOString()
   };
 
+  // 本体チャンクを読み戻すために必要な情報を、先に1つのメタデータ文書へ保存します。
   const fields = Object.fromEntries(Object.entries(metadata).map(([key, value]) => [key, firestoreValue(value)]));
   await firestoreMediaRequest(mediaAssetDocumentPath(id), {
     method: 'PATCH',
@@ -253,6 +256,7 @@ async function saveMediaAsset(entry) {
   // 同時に実行する保存workerの上限。チャンク数が6未満なら、その数だけ起動します。
   const concurrency = 6;
   let nextIndex = 0;
+  // 各workerが共有のnextIndexを進めながら、未処理のチャンクを1つずつ担当します。
   const worker = async () => {
     while (true) {
       const index = nextIndex++;
@@ -284,6 +288,10 @@ async function saveMediaAsset(entry) {
  * チャンク番号で並べ直し、個数・番号の連続性・結合後のバイト数を検査してからBufferへ戻します。
  * 検査に合わない場合はエラーにし、不完全な画像・動画を正常なデータとして返さないようにします。
  */
+// 【見どころ：保存データの復元と整合性チェック】
+// loadMediaAsset() はメタデータを手がかりに全チャンクを取得し、元のファイルへ復元します。
+// Firestoreの取得順に依存せず、チャンク番号で並べ直したうえで、番号の連続性と総サイズを検証します。
+// どれかのチャンクが欠けている、重複している、またはサイズが一致しない場合は復元を失敗させます。
 async function loadMediaAsset(id) {
   if (!enabled || !id) return null;
   const safeId = String(id).trim();
@@ -295,6 +303,7 @@ async function loadMediaAsset(id) {
     const chunkCount = Math.max(0, Math.min(100, Number(metadata.chunkCount) || 0));
     if (!chunkCount) return null;
 
+    // チャンク数が多い場合にも全件取得できるよう、Firestoreのページトークンで順次取得します。
     const chunks = [];
     let pageToken = '';
     do {
