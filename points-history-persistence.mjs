@@ -143,6 +143,12 @@ async function getPointAccount(username) {
   }
 }
 
+/**
+ * 【ポイント履歴のキャッシュと重複取得の抑制】
+ * 直近60秒以内に取得した履歴があればFirestoreへ再問い合わせせず、キャッシュを返します。
+ * 同じユーザーの履歴取得が同時に複数回要求された場合は、進行中のPromiseを共有して取得を一本化します。
+ * force=true の場合はキャッシュを使わず、Firestoreから最新履歴を取り直します。
+ */
 async function loadHistory(username, { force = false } = {}) {
   if (!enabled || !username) return [];
   const cleanUsername = String(username).trim();
