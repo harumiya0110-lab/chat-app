@@ -289,6 +289,12 @@
     return item.querySelector(':scope > .message-actions');
   }
 
+  /**
+   * 【投稿内容に応じたリアクション表示】
+   * 投稿データを見て、リアクション・ルート案内・イベントの「行ってみたい」・助け合いの「手伝える」を組み立てます。
+   * イベントの種類や投稿者本人かどうかによって、表示するボタンを切り替えます。
+   * 最新の登録ユーザー数と自分の登録状態を読み直して、ボタンの文言や選択状態を更新します。
+   */
   function renderReactionControls(item) {
     const host = getReactionRenderHost(item);
     if (!host) return;
@@ -770,6 +776,12 @@
     setStatusText(`${username}さんをブロックしました。`);
   }
 
+  /**
+   * 【チャット操作のイベント振り分け】
+   * 投稿ごとに個別のイベントを大量登録する代わりに、一覧側でクリックをまとめて受け取るイベント委譲を使います。
+   * ボタンのdata属性を見て、返信・地図表示・通報・解決状態・リアクション・助け合い登録に処理を振り分けます。
+   * サーバーへの更新が必要な操作はSocket.IOで送信し、応答を受けて画面表示を更新します。
+   */
   function handleMessageAction(event) {
     const button = event.target.closest('[data-action],[data-reaction],[data-map-engagement]');
     if (!button) return;
@@ -955,6 +967,12 @@
     });
   }
 
+  /**
+   * 【地図ピンの近接クラスタリング】
+   * 地図上のピンを画面座標に変換し、一定距離内に集まるピンをまとめて件数付きのマーカーにします。
+   * 緯度・経度を固定グリッドに区切るのではなく、画面上の距離で近さを判定するため、境界で不自然に分割されにくい設計です。
+   * 拡大率が一定以上になった場合はまとめ表示を解除し、個々のピンを確認できるようにします。
+   */
   function refreshClusters() {
     const currentMap = window.ruralMap;
     if (!currentMap || typeof currentMap.getZoom !== 'function' || typeof currentMap.latLngToLayerPoint !== 'function') return;
