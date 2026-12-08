@@ -255,6 +255,12 @@ async function awardDailyLoginPoints(username) {
   };
 }
 
+/**
+ * 【チャット・地図投稿のポイント計算】
+ * 投稿種別に応じて、1回の付与ポイント・日ごとの上限・利用回数の保存先を切り替えます。
+ * 日本時間の日付を基準に当日の利用回数を確認し、上限を超えていない場合だけポイントを更新します。
+ * 戻り値には付与ポイントと履歴登録・画面通知に使う識別情報を含めます。
+ */
 async function awardUsagePoints(username, type, messageId = '') {
   if (!username) return { earned: 0, points: 0 };
 
@@ -324,6 +330,15 @@ async function markHelpConfirmed(messageId, helperUsername, confirmedUsers) {
   return safeUsers;
 }
 
+/**
+ * 【助け合いの成立確認とポイント付与】
+ * 投稿者本人からの確認操作を受け、対象投稿・投稿者・助け合い対象の種類・協力者の登録状況を検証します。
+ * 既に確認済みの協力者には再加点せず、未確認の場合にポイントを加算して確認済みユーザーを保存します。
+ * 最後にSocket.IOでポイント更新と地図投稿の確認状態をリアルタイム配信します。
+ *
+ * 実装上の注意：ポイント更新と確認済みユーザーの保存は別々のFirestoreリクエストです。
+ * 同時に同じ確認処理が走った場合まで厳密に一度だけにするには、Firestoreトランザクション等が別途必要です。
+ */
 async function confirmHelp(socket, payload = {}, ack) {
   const ownerUsername = socket.__regionalPointsUsername || '';
   const id = typeof payload.id === 'string' ? payload.id.trim() : '';
@@ -406,6 +421,11 @@ async function confirmHelp(socket, payload = {}, ack) {
 }
 
 
+// 【新着投稿を検知してポイント処理へつなぐ仕組み】
+// Socket.IOサーバーのemitを監視し、新しい receive-message が送られたときに投稿内容を判定します。
+// 有効な緯度・経度を持つ投稿は地図投稿、それ以外は通常チャットとしてポイント計算へ渡します。
+// 最後に元のemitを呼び出すため、既存のメッセージ配信処理もそのまま実行されます。
+// この方法はSocket.IOサーバーのprototype全体に作用するため、イベントの入口を一か所で監視する設計です。
 // receive-message は「普段の利用」のポイント対象です。
 // Firebase履歴読み込みなどで再表示されるメッセージは receive-message を通らないため、
 // 過去投稿の読み込みでポイントが二重加算されることはありません。
