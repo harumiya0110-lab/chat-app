@@ -245,7 +245,6 @@ async function saveMediaAsset(entry) {
     createdAt: new Date(Number(entry.createdAt) || Date.now()).toISOString()
   };
 
-  // 本体チャンクを読み戻すために必要な情報を、先に1つのメタデータ文書へ保存します。
   const fields = Object.fromEntries(Object.entries(metadata).map(([key, value]) => [key, firestoreValue(value)]));
 
   try {
