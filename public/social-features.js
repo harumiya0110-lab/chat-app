@@ -295,6 +295,10 @@
    * イベントの種類や投稿者本人かどうかによって、表示するボタンを切り替えます。
    * 最新の登録ユーザー数と自分の登録状態を読み直して、ボタンの文言や選択状態を更新します。
    */
+  // 【見どころ：投稿の種類に応じた操作ボタンの動的生成】
+  // 通常チャットと地図投稿でボタンの配置を変え、地図投稿ではリアクションに加えて、
+  // イベントなら「行ってみたい」、助け合いなら「手伝える」を表示します。
+  // 投稿者本人かどうかも判定し、自分の投稿には参加用ボタンを表示しないようにしています。
   function renderReactionControls(item) {
     const host = getReactionRenderHost(item);
     if (!host) return;
@@ -498,6 +502,9 @@
     return focusMessage(targetId);
   }
 
+  // 【見どころ：履歴の中から指定投稿を探し出す処理】
+  // まず表示中のチャットを検索し、見つからなければ過去履歴を追加読み込みしながら再検索します。
+  // それでも見つからない場合はサーバーへ投稿IDで問い合わせ、取得できた投稿を画面へ追加して表示します。
   async function focusMessageById(id) {
     const targetId = String(id || '').trim();
     if (!targetId) return false;
@@ -532,6 +539,8 @@
 
   window.ruralFocusMessageById = focusMessageById;
 
+  // チャット投稿に対応する地図ピンをID索引から探し、モバイル表示を地図側へ切り替えて位置を表示します。
+  // ピンが現在の地図レイヤーにない場合は追加し、地図を移動してポップアップを開きます。
   function focusMapForMessage(id) {
     if (!id || typeof map === 'undefined') return;
     const marker = window.ruralMarkerByMessageId?.get(id);
