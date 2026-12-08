@@ -384,20 +384,35 @@ async function deleteMediaAsset(id) {
   const safeId = String(id).trim();
 
   while (true) {
-    const result = await firestoreRequest(mediaChunkCollectionPath(safeId) + '?pageSize=100', { method: 'GET' });
+    // 途中まで保存されたチャンクも、通信エラー時の再試行を行いながら削除します。
+    const result = await firestoreMediaRequest(
+      mediaChunkCollectionPath(safeId) + '?pageSize=100',
+      { method: 'GET' },
+      `${safeId}/cleanup-list`
+    );
     const documents = Array.isArray(result?.documents) ? result.documents : [];
     if (!documents.length) break;
+
     for (const document of documents) {
       const name = String(document?.name || '');
       if (!name) continue;
       const idPath = name.split('/documents/').pop();
       if (!idPath) continue;
-      await firestoreRequest('/' + idPath.split('/').map(encodeURIComponent).join('/'), { method: 'DELETE' });
+      const chunkPath = '/' + idPath.split('/').map(encodeURIComponent).join('/');
+      try {
+        await firestoreMediaRequest(chunkPath, { method: 'DELETE' }, `${safeId}/cleanup-chunk`);
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
     }
   }
 
   try {
-    await firestoreRequest(mediaAssetDocumentPath(safeId), { method: 'DELETE' });
+    await firestoreMediaRequest(
+      mediaAssetDocumentPath(safeId),
+      { method: 'DELETE' },
+      `${safeId}/cleanup-metadata`
+    );
   } catch (error) {
     if (error.status !== 404) throw error;
   }
