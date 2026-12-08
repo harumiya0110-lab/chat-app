@@ -328,6 +328,7 @@ async function exchangeTheme(socket, themeId, ack) {
         });
       }
 
+      Object.assign(nextState, purchase.accountFields || {});
       nextState.points = purchase.points;
       stateCache.set(username, cloneState(nextState));
       emitState(socket, username, nextState);
