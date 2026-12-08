@@ -215,6 +215,7 @@ async function setPoints(username, points, extraFields = {}) {
 // Firestore REST APIのトランザクションを開始します。
 // 読み取った残高・回数をもとに複数の文書をまとめて更新し、途中だけ反映される状態を防ぎます。
 async function beginFirestoreTransaction() {
+  if (!enabled) throw new Error('Firestore regional points persistence is disabled.');
   const result = await firestoreRequest(':beginTransaction', {
     method: 'POST',
     body: JSON.stringify({ options: { readWrite: {} } })
@@ -256,7 +257,8 @@ function createTransactionUpdate(path, values, currentDocument = null) {
 function isRetryableTransactionError(error) {
   const status = Number(error?.status || 0);
   const code = String(error?.firestoreCode || '').toUpperCase();
-  return !status || status === 408 || status === 409 || status === 429 || status >= 500 || code === 'ABORTED';
+  return status === 408 || status === 409 || status === 429 || status >= 500 ||
+    code === 'ABORTED' || error instanceof TypeError;
 }
 
 // 競合が発生した場合は読み取りからやり直します。
@@ -357,7 +359,7 @@ async function grantOneTimeHaruBonus() {
 
 async function awardDailyLoginPoints(username) {
   const cleanUsername = String(username || '').trim();
-  if (!cleanUsername) return { earned: 0, points: 0 };
+  if (!enabled || !cleanUsername) return { earned: 0, points: 0 };
 
   const today = getJapanDateKey();
   const path = `/regionalPoints/${encodeURIComponent(cleanUsername)}`;
@@ -400,7 +402,7 @@ async function awardDailyLoginPoints(username) {
 // 上限に達している場合はポイントを加算せず、付与結果を呼び出し元へ返します。
 async function awardUsagePoints(username, type, messageId = '') {
   const cleanUsername = String(username || '').trim();
-  if (!cleanUsername) return { earned: 0, points: 0 };
+  if (!enabled || !cleanUsername) return { earned: 0, points: 0 };
 
   const today = getJapanDateKey();
   const isMapPost = type === 'map-post';
@@ -506,6 +508,10 @@ async function confirmHelp(socket, payload = {}, ack) {
     ? payload.helperUsername.trim().slice(0, 50)
     : '';
 
+  if (!enabled) {
+    if (typeof ack === 'function') ack({ ok: false, reason: 'unavailable' });
+    return;
+  }
   if (!ownerUsername || !id || !helperUsername) {
     if (typeof ack === 'function') ack({ ok: false, reason: 'unauthorized' });
     return;
