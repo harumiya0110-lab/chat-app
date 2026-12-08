@@ -320,7 +320,7 @@ async function exchangeTheme(socket, themeId, ack) {
         currentTheme: nextState.currentTheme,
         chatColors: nextState.chatColors,
         currentChatColor: nextState.currentChatColor
-      });
+      }, crypto.randomUUID());
       if (!purchase.ok) {
         return ackFail(ack, purchase.reason || 'insufficient-points', {
           points: purchase.points,
@@ -331,7 +331,11 @@ async function exchangeTheme(socket, themeId, ack) {
       nextState.points = purchase.points;
       stateCache.set(username, cloneState(nextState));
       emitState(socket, username, nextState);
-      if (typeof ack === 'function') ack({ ok: true, purchased: true, cost, ...nextState });
+      if (typeof ack === 'function') {
+        ack(purchase.alreadyOwned
+          ? { ok: true, alreadyOwned: true, ...nextState }
+          : { ok: true, purchased: true, cost, ...nextState });
+      }
       console.log(`[theme-exchange] exchange-theme accepted user=${username} theme=${themeId}`);
     } catch (error) {
       console.error(`[theme-exchange] exchange-theme failed user=${username}:`, error);
