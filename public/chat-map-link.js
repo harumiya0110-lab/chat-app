@@ -21,6 +21,9 @@
    * IDで見つからない場合は、地図上のマーカーのポップアップ本文とチャット本文を照合します。
    * 対応するマーカーが見つからなければnullを返し、誤った場所へ移動しないようにします。
    */
+  // 【見どころ：チャット投稿と地図ピンの対応付け】
+  // まず投稿IDを使った索引からピンを探し、見つからない場合は地図上のピンのポップアップ本文と
+  // チャット本文を比較して候補を探します。IDを優先することで、同じ文章の投稿がある場合も誤対応を減らします。
   function findMarkerForMessageText(messageText, article) {
     const map = window.ruralMap;
     if (!map || !messageText) return null;
@@ -49,6 +52,8 @@
    * 投稿本文をクリックするかEnter／Spaceキーを押すと、対応するピンへ地図を移動して詳細を開きます。
    * 画面の再描画で同じイベントが重複登録されないよう、設定済みフラグも確認します。
    */
+  // 地図上の位置情報を持つ通常投稿に「地図で見る」操作を付ける関数です。
+  // 返信投稿は元投稿と混同しないよう対象外にし、クリックだけでなくEnter・Spaceキーでも操作できるようにします。
   function attachMapLink(article) {
     if (!article) return;
 
@@ -92,6 +97,7 @@
     bubble.setAttribute('role', 'button');
     bubble.tabIndex = 0;
 
+    // 投稿を選択したら地図のフィルターを解除し、該当ピンへ地図を移動してポップアップを開きます。
     const openMap = () => {
       const map = window.ruralMap;
       if (!map || !marker.getLatLng) return;
@@ -114,6 +120,7 @@
     });
   }
 
+  // チャット欄に表示されている投稿を走査し、各投稿に対応する地図リンクを設定します。
   function scanMessages() {
     messages.querySelectorAll('.message').forEach(attachMapLink);
   }
