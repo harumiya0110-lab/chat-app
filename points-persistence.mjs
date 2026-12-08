@@ -809,27 +809,36 @@ export async function purchaseWithPoints(username, cost, accountFields = {}, pur
     const document = await readFirestoreDocumentInTransaction(path, transaction);
     const account = document?.fields ? fromFirestoreFields(document.fields) : { points: 0 };
     const currentPoints = Math.max(0, Math.floor(Number(account.points || 0)));
+    const ownedThemes = Array.isArray(account.themes) ? account.themes : ['forest'];
+    const ownedColors = Array.isArray(account.chatColors) ? account.chatColors : ['forest'];
+    const accountThemeFields = {
+      themes: ownedThemes,
+      currentTheme: String(account.currentTheme || 'forest'),
+      chatColors: ownedColors,
+      currentChatColor: String(account.currentChatColor || account.currentTheme || 'forest')
+    };
 
     // 同じ購入処理が通信再試行などで再実行されても、既存イベントを確認して二重減算しません。
     const purchaseEvent = await readFirestoreDocumentInTransaction(purchaseEventPath, transaction);
     if (purchaseEvent?.fields) {
       return {
         commit: false,
-        value: { ok: true, duplicate: true, points: currentPoints, cost: numericCost }
+        value: { ok: true, duplicate: true, points: currentPoints, cost: numericCost, accountFields: accountThemeFields }
       };
     }
 
-    // 別サーバーから同じテーマ購入が同時に送られた場合も、最新の所有一覧を確認します。
-    const ownedThemes = Array.isArray(account.themes) ? account.themes : [];
-    const ownedColors = Array.isArray(account.chatColors) ? account.chatColors : [];
-    const requestedThemes = Array.isArray(safeFields.themes) ? safeFields.themes : [];
-    const requestedColors = Array.isArray(safeFields.chatColors) ? safeFields.chatColors : [];
-    const addsNewItem = requestedThemes.some(item => !ownedThemes.includes(item)) ||
-      requestedColors.some(item => !ownedColors.includes(item));
+    // 別サーバーから同時購入された場合に備えて、最新の所有一覧へ新しい項目をマージします。
+    const requestedThemes = Array.isArray(safeFields.themes) ? safeFields.themes : ownedThemes;
+    const requestedColors = Array.isArray(safeFields.chatColors) ? safeFields.chatColors : ownedColors;
+    const mergedThemes = [...new Set([...ownedThemes, ...requestedThemes])].slice(0, 50);
+    const mergedColors = [...new Set([...ownedColors, ...requestedColors])].slice(0, 50);
+    const addsNewItem = mergedThemes.some(item => !ownedThemes.includes(item)) ||
+      mergedColors.some(item => !ownedColors.includes(item));
+
     if (!addsNewItem) {
       return {
         commit: false,
-        value: { ok: true, alreadyOwned: true, points: currentPoints, cost: 0 }
+        value: { ok: true, alreadyOwned: true, points: currentPoints, cost: 0, accountFields: accountThemeFields }
       };
     }
 
@@ -841,12 +850,17 @@ export async function purchaseWithPoints(username, cost, accountFields = {}, pur
     }
 
     const newPoints = currentPoints - numericCost;
+    const mergedAccountFields = {
+      ...safeFields,
+      themes: mergedThemes,
+      chatColors: mergedColors
+    };
     return {
       writes: [
         createTransactionUpdate(path, {
           username: cleanUsername,
           points: newPoints,
-          ...safeFields
+          ...mergedAccountFields
         }),
         createTransactionUpdate(purchaseEventPath, {
           username: cleanUsername,
@@ -855,7 +869,12 @@ export async function purchaseWithPoints(username, cost, accountFields = {}, pur
           createdAt: new Date().toISOString()
         }, { exists: false })
       ],
-      value: { ok: true, points: newPoints, cost: numericCost }
+      value: {
+        ok: true,
+        points: newPoints,
+        cost: numericCost,
+        accountFields: mergedAccountFields
+      }
     };
   });
 }
