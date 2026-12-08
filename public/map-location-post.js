@@ -159,6 +159,12 @@
     });
   }
 
+  /**
+   * 【地図投稿写真の軽量化】
+   * 選択した画像をブラウザーで読み込み、Canvas上で最大幅1280pxに縮小します。
+   * JPEG形式に変換し、データが大きい場合は画質を段階的に下げて容量を抑えます。
+   * 圧縮後も上限を超える画像は投稿に使わず、エラーとして利用者に知らせます。
+   */
   function prepareMapPhoto(file) {
     return readImageDataUrl(file).then(dataUrl => new Promise((resolve, reject) => {
       const image = new Image();
@@ -232,6 +238,9 @@
     if (!enabled && !selectedLatLng) form.hidden = true;
   }
 
+  // 【投稿地点の選択】
+  // 「場所を選ぶ」モードのときだけ地図クリックを受け付け、緯度・経度を投稿用データとして保持します。
+  // 選択地点には仮マーカーを表示し、フォームに座標を示して入力場所を確認できるようにします。
   mapInstance.on('click', event => {
     if (!selecting || sending) return;
 
@@ -318,6 +327,10 @@
     setStatus?.('地図からの投稿をキャンセルしました。');
   });
 
+  // 【地図投稿の送信フロー】
+  // 入力内容・イベント日時・ログイン状態・サーバー接続を検証してから投稿を送信します。
+  // まず位置情報付きの投稿を作成し、成功後に写真があれば attach-media で別途アップロードします。
+  // 写真だけ保存に失敗した場合も、投稿本文そのものは残ったことを利用者に明示します。
   submitBtn.addEventListener('click', () => {
     if (sending || !selectedLatLng) {
       if (!selectedLatLng) setStatus?.('先に地図上の場所を選択してください。');
