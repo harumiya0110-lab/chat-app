@@ -775,5 +775,51 @@ SocketIOServer.prototype.on = function(eventName, listener) {
   return originalServerOn.call(this, eventName, wrappedListener);
 };
 
+// テーマ・チャット色の購入で使うポイント減算です。
+// 残高チェックとテーマ所有情報の更新を同じトランザクションで行い、同時のポイント加算・消費による上書きを防ぎます。
+export async function purchaseWithPoints(username, cost, accountFields = {}) {
+  const cleanUsername = String(username || '').trim();
+  const numericCost = Math.max(0, Math.floor(Number(cost) || 0));
+  if (!enabled || !cleanUsername) return { ok: false, reason: 'unavailable', points: 0 };
+
+  const allowedFields = new Set(['themes', 'currentTheme', 'chatColors', 'currentChatColor']);
+  const safeFields = {};
+  for (const [key, value] of Object.entries(accountFields || {})) {
+    if (!allowedFields.has(key)) continue;
+    if (Array.isArray(value)) {
+      safeFields[key] = value
+        .filter(item => typeof item === 'string' && item.trim())
+        .map(item => item.trim().slice(0, 80))
+        .slice(0, 50);
+    } else if (typeof value === 'string') {
+      safeFields[key] = value.trim().slice(0, 80);
+    }
+  }
+
+  const path = `/regionalPoints/${encodeURIComponent(cleanUsername)}`;
+  return runFirestoreTransaction(async transaction => {
+    const document = await readFirestoreDocumentInTransaction(path, transaction);
+    const account = document?.fields ? fromFirestoreFields(document.fields) : { points: 0 };
+    const currentPoints = Math.max(0, Math.floor(Number(account.points || 0)));
+
+    if (currentPoints < numericCost) {
+      return {
+        commit: false,
+        value: { ok: false, reason: 'insufficient-points', points: currentPoints, cost: numericCost }
+      };
+    }
+
+    const newPoints = currentPoints - numericCost;
+    return {
+      writes: [createTransactionUpdate(path, {
+        username: cleanUsername,
+        points: newPoints,
+        ...safeFields
+      })],
+      value: { ok: true, points: newPoints, cost: numericCost }
+    };
+  });
+}
+
 export { getPoints };
 export const regionalPointsPersistenceEnabled = enabled;
