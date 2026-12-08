@@ -130,7 +130,15 @@ async function firestoreRequest(path, options = {}) {
   });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
-    throw new Error(`Firestore request failed: ${response.status} ${body.slice(0, 300)}`);
+    let firestoreCode = '';
+    try {
+      firestoreCode = String(JSON.parse(body)?.error?.status || '');
+    } catch {}
+    const error = new Error(`Firestore request failed: ${response.status} ${body.slice(0, 300)}`);
+    error.status = response.status;
+    error.firestoreCode = firestoreCode;
+    error.responseBody = body.slice(0, 1000);
+    throw error;
   }
   if (response.status === 204) return null;
   return response.json();
@@ -204,6 +212,99 @@ async function setPoints(username, points, extraFields = {}) {
   });
 }
 
+// Firestore REST APIのトランザクションを開始します。
+// 読み取った残高・回数をもとに複数の文書をまとめて更新し、途中だけ反映される状態を防ぎます。
+async function beginFirestoreTransaction() {
+  const result = await firestoreRequest(':beginTransaction', {
+    method: 'POST',
+    body: JSON.stringify({ options: { readWrite: {} } })
+  });
+  const transaction = String(result?.transaction || '');
+  if (!transaction) throw new Error('Firestore transaction IDを取得できませんでした。');
+  return transaction;
+}
+
+// トランザクションIDを付けて文書を読みます。対象文書がまだない場合はnullを返します。
+async function readFirestoreDocumentInTransaction(path, transaction) {
+  try {
+    return await firestoreRequest(`${path}?transaction=${encodeURIComponent(transaction)}`, { method: 'GET' });
+  } catch (error) {
+    if (Number(error?.status) === 404 || String(error?.message || '').startsWith('Firestore request failed: 404')) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+// 指定したフィールドだけを更新するFirestoreトランザクション用Writeを作ります。
+// updateMaskを指定することで、テーマ情報など同じ文書内の他のフィールドを残します。
+function createTransactionUpdate(path, values, currentDocument = null) {
+  const fields = Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [key, firestoreValue(value)])
+  );
+  const write = {
+    update: {
+      name: `projects/${projectId}/databases/(default)/documents${path}`,
+      fields
+    },
+    updateMask: { fieldPaths: Object.keys(values) }
+  };
+  if (currentDocument) write.currentDocument = currentDocument;
+  return write;
+}
+
+function isRetryableTransactionError(error) {
+  const status = Number(error?.status || 0);
+  const code = String(error?.firestoreCode || '').toUpperCase();
+  return !status || status === 408 || status === 409 || status === 429 || status >= 500 || code === 'ABORTED';
+}
+
+// 競合が発生した場合は読み取りからやり直します。
+// 同じユーザーへの同時更新でも、古い残高を使って上書きしないようにします。
+async function runFirestoreTransaction(task, maxAttempts = 5) {
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let transaction = '';
+    try {
+      transaction = await beginFirestoreTransaction();
+      const outcome = await task(transaction);
+
+      if (outcome?.commit === false) {
+        await firestoreRequest(':rollback', {
+          method: 'POST',
+          body: JSON.stringify({ transaction })
+        }).catch(() => {});
+        return outcome.value;
+      }
+
+      if (!Array.isArray(outcome?.writes) || outcome.writes.length === 0) {
+        throw new Error('Firestore transactionに更新内容がありません。');
+      }
+
+      await firestoreRequest(':commit', {
+        method: 'POST',
+        body: JSON.stringify({ transaction, writes: outcome.writes })
+      });
+      return outcome.value;
+    } catch (error) {
+      lastError = error;
+      if (transaction) {
+        await firestoreRequest(':rollback', {
+          method: 'POST',
+          body: JSON.stringify({ transaction })
+        }).catch(() => {});
+      }
+      if (!isRetryableTransactionError(error) || attempt >= maxAttempts) throw error;
+      const waitMs = Math.min(1000, 120 * (2 ** (attempt - 1)));
+      console.warn(`[regional points] transaction retry ${attempt}/${maxAttempts - 1}: wait=${waitMs}ms`);
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
+  }
+
+  throw lastError || new Error('Firestore transaction failed');
+}
+
 // デプロイ時にハルへの初回ボーナスを一度だけ反映します。
 await grantOneTimeHaruBonus();
 
@@ -222,37 +323,68 @@ async function grantOneTimeHaruBonus() {
   if (!enabled) return;
 
   try {
-    const account = await getPointAccount(username);
-    if (account.haru1000BonusGranted === true) {
+    const path = `/regionalPoints/${encodeURIComponent(username)}`;
+    const result = await runFirestoreTransaction(async transaction => {
+      const document = await readFirestoreDocumentInTransaction(path, transaction);
+      const account = document?.fields ? fromFirestoreFields(document.fields) : { points: 0 };
+      if (account.haru1000BonusGranted === true) {
+        return {
+          commit: false,
+          value: { granted: false, points: Math.max(0, Number(account.points) || 0) }
+        };
+      }
+
+      const newPoints = Math.max(0, Math.floor(Number(account.points || 0))) + BONUS_POINTS;
+      return {
+        writes: [createTransactionUpdate(path, {
+          username,
+          points: newPoints,
+          haru1000BonusGranted: true
+        })],
+        value: { granted: true, points: newPoints }
+      };
+    });
+
+    if (result.granted) {
+      console.log(`[regional points] ハルへ1000ptを一度だけ付与しました。残高=${result.points}pt`);
+    } else {
       console.log('[regional points] ハルへの1000pt付与は既に完了しています。');
-      return;
     }
-
-    const currentPoints = Math.max(0, Math.floor(Number(account.points || 0)));
-    const newPoints = currentPoints + BONUS_POINTS;
-    await setPoints(username, newPoints, { haru1000BonusGranted: true });
-
-    console.log(`[regional points] ハルへ1000ptを一度だけ付与しました。残高=${newPoints}pt`);
   } catch (error) {
     console.error('[regional points] ハルへの1000pt付与に失敗しました:', error);
   }
 }
 
 async function awardDailyLoginPoints(username) {
-  const account = await getPointAccount(username);
+  const cleanUsername = String(username || '').trim();
+  if (!cleanUsername) return { earned: 0, points: 0 };
+
   const today = getJapanDateKey();
-  if (String(account.lastDailyLogin || '') === today) return { earned: 0, points: Number(account.points || 0) };
+  const path = `/regionalPoints/${encodeURIComponent(cleanUsername)}`;
+  return runFirestoreTransaction(async transaction => {
+    const document = await readFirestoreDocumentInTransaction(path, transaction);
+    const account = document?.fields ? fromFirestoreFields(document.fields) : { points: 0 };
+    const currentPoints = Math.max(0, Math.floor(Number(account.points || 0)));
 
-  const currentPoints = Number(account.points || 0);
-  const newPoints = currentPoints + DAILY_LOGIN_POINTS;
-  await setPoints(username, newPoints, { lastDailyLogin: today });
+    if (String(account.lastDailyLogin || '') === today) {
+      return { commit: false, value: { earned: 0, points: currentPoints } };
+    }
 
-  return {
-    earned: DAILY_LOGIN_POINTS,
-    points: newPoints,
-    reason: 'daily-login',
-    historyId: `daily-login:${today}`
-  };
+    const newPoints = currentPoints + DAILY_LOGIN_POINTS;
+    return {
+      writes: [createTransactionUpdate(path, {
+        username: cleanUsername,
+        points: newPoints,
+        lastDailyLogin: today
+      })],
+      value: {
+        earned: DAILY_LOGIN_POINTS,
+        points: newPoints,
+        reason: 'daily-login',
+        historyId: `daily-login:${today}`
+      }
+    };
+  });
 }
 
 /**
@@ -267,41 +399,77 @@ async function awardDailyLoginPoints(username) {
 // 日付判定には日本時間の年月日キーを使い、日付が変わると当日の回数を0から数え直します。
 // 上限に達している場合はポイントを加算せず、付与結果を呼び出し元へ返します。
 async function awardUsagePoints(username, type, messageId = '') {
-  if (!username) return { earned: 0, points: 0 };
+  const cleanUsername = String(username || '').trim();
+  if (!cleanUsername) return { earned: 0, points: 0 };
 
   const today = getJapanDateKey();
-  const account = await getPointAccount(username);
-  const currentPoints = Number(account.points || 0);
-
   const isMapPost = type === 'map-post';
   const dateField = isMapPost ? 'dailyMapPostDate' : 'dailyChatPostDate';
   const countField = isMapPost ? 'dailyMapPostCount' : 'dailyChatPostCount';
   const maxPosts = isMapPost ? MAX_DAILY_MAP_POSTS : MAX_DAILY_CHAT_POSTS;
   const perPostPoints = isMapPost ? MAP_POST_POINTS : CHAT_POST_POINTS;
   const reason = isMapPost ? 'map-post' : 'chat-use';
+  const accountPath = `/regionalPoints/${encodeURIComponent(cleanUsername)}`;
+  const cleanMessageId = String(messageId || '').trim().slice(0, 120);
+  const eventId = cleanMessageId
+    ? crypto.createHash('sha256').update(`${cleanUsername}\\u0000${cleanMessageId}`).digest('hex')
+    : '';
+  const eventPath = eventId ? `/regionalPointUsageEvents/${eventId}` : '';
 
-  const used = String(account[dateField] || '') === today
-    ? Math.max(0, Math.floor(Number(account[countField] || 0)))
-    : 0;
+  return runFirestoreTransaction(async transaction => {
+    const accountDocument = await readFirestoreDocumentInTransaction(accountPath, transaction);
+    const account = accountDocument?.fields ? fromFirestoreFields(accountDocument.fields) : { points: 0 };
+    const currentPoints = Math.max(0, Math.floor(Number(account.points || 0)));
 
-  if (used >= maxPosts) {
-    return { earned: 0, points: currentPoints };
-  }
+    // 同じ投稿イベントが再送されても、イベント記録があればポイントを再加算しません。
+    if (eventPath) {
+      const eventDocument = await readFirestoreDocumentInTransaction(eventPath, transaction);
+      if (eventDocument?.fields) {
+        return { commit: false, value: { earned: 0, points: currentPoints, duplicate: true } };
+      }
+    }
 
-  const newCount = used + 1;
-  const newPoints = currentPoints + perPostPoints;
-  await setPoints(username, newPoints, {
-    [dateField]: today,
-    [countField]: newCount
+    const used = String(account[dateField] || '') === today
+      ? Math.max(0, Math.floor(Number(account[countField] || 0)))
+      : 0;
+
+    if (used >= maxPosts) {
+      return { commit: false, value: { earned: 0, points: currentPoints } };
+    }
+
+    const newCount = used + 1;
+    const newPoints = currentPoints + perPostPoints;
+    const writes = [
+      createTransactionUpdate(accountPath, {
+        username: cleanUsername,
+        points: newPoints,
+        [dateField]: today,
+        [countField]: newCount
+      })
+    ];
+
+    // 投稿IDから作った一意な文書を同じトランザクション内で作成し、イベントの二重処理を防ぎます。
+    if (eventPath) {
+      writes.push(createTransactionUpdate(eventPath, {
+        username: cleanUsername,
+        messageId: cleanMessageId,
+        type: reason,
+        earned: perPostPoints,
+        createdAt: new Date().toISOString()
+      }, { exists: false }));
+    }
+
+    return {
+      writes,
+      value: {
+        earned: perPostPoints,
+        points: newPoints,
+        messageId: cleanMessageId,
+        reason,
+        historyId: cleanMessageId ? `${reason}:${cleanMessageId}` : `${reason}:${today}:${used + 1}`
+      }
+    };
   });
-
-  return {
-    earned: perPostPoints,
-    points: newPoints,
-    messageId,
-    reason,
-    historyId: messageId ? `${reason}:${messageId}` : `${reason}:${today}:${used + 1}`
-  };
 }
 
 function emitPointAward(server, username, result) {
@@ -316,24 +484,6 @@ function emitPointAward(server, username, result) {
   });
 }
 
-async function markHelpConfirmed(messageId, helperUsername, confirmedUsers) {
-  const safeId = encodeURIComponent(String(messageId));
-  const safeUsers = [...new Set([...confirmedUsers, helperUsername])]
-    .filter(item => typeof item === 'string' && item.trim())
-    .map(item => item.trim().slice(0, 50))
-    .slice(0, 100);
-
-  await firestoreRequest(
-    `/messages/${safeId}?updateMask.fieldPaths=helpConfirmedUsers`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({
-        fields: { helpConfirmedUsers: firestoreValue(safeUsers) }
-      })
-    }
-  );
-  return safeUsers;
-}
 
 /**
  * 【助け合いの成立確認とポイント付与】
@@ -341,16 +491,16 @@ async function markHelpConfirmed(messageId, helperUsername, confirmedUsers) {
  * 既に確認済みの協力者には再加点せず、未確認の場合にポイントを加算して確認済みユーザーを保存します。
  * 最後にSocket.IOでポイント更新と地図投稿の確認状態をリアルタイム配信します。
  *
- * 実装上の注意：ポイント更新と確認済みユーザーの保存は別々のFirestoreリクエストです。
- * 同時に同じ確認処理が走った場合まで厳密に一度だけにするには、Firestoreトランザクション等が別途必要です。
+ * ポイント残高と確認済みユーザー一覧は、Firestoreトランザクションでまとめて更新します。
+ * 同時に同じ確認処理が走った場合は競合を検出して最新状態を読み直し、二重付与を防ぎます。
  */
 // 【見どころ：助け合いの確認とポイント付与】
 // confirmHelp() は、助け合い投稿の作成者が「実際に手伝ってくれた人」を確認するサーバー側処理です。
 // 投稿の存在、投稿種別、確認者が投稿者本人か、相手が「手伝える」と登録済みかを順番に検証します。
 // すでに確認済みの相手には、同じ確認操作で再加算しないよう既存の確認者一覧を調べます。
-// 条件を満たした場合は20ptを加算し、確認者一覧と関係する画面へSocket.IOイベントを送ります。
+// 条件を満たした場合は20ptと確認済み一覧を同一トランザクションで更新し、画面へ通知します。
 async function confirmHelp(socket, payload = {}, ack) {
-  const ownerUsername = socket.__regionalPointsUsername || '';
+  const ownerUsername = String(socket.__regionalPointsUsername || '').trim();
   const id = typeof payload.id === 'string' ? payload.id.trim() : '';
   const helperUsername = typeof payload.helperUsername === 'string'
     ? payload.helperUsername.trim().slice(0, 50)
@@ -360,54 +510,97 @@ async function confirmHelp(socket, payload = {}, ack) {
     if (typeof ack === 'function') ack({ ok: false, reason: 'unauthorized' });
     return;
   }
+  if (helperUsername === ownerUsername) {
+    if (typeof ack === 'function') ack({ ok: false, reason: 'own-post' });
+    return;
+  }
 
   try {
-    const saved = await getMessage(id);
-    if (!saved) {
-      if (typeof ack === 'function') ack({ ok: false, reason: 'not-found' });
+    const messagePath = `/messages/${encodeURIComponent(id)}`;
+    const pointsPath = `/regionalPoints/${encodeURIComponent(helperUsername)}`;
+
+    // 投稿文書と協力者のポイント文書を同じトランザクションで読み込みます。
+    // 読み込み後に他の確認処理が更新した場合はFirestoreが競合を検出し、最新状態で再試行します。
+    const result = await runFirestoreTransaction(async transaction => {
+      const messageDocument = await readFirestoreDocumentInTransaction(messagePath, transaction);
+      if (!messageDocument?.fields) {
+        return { commit: false, value: { ok: false, reason: 'not-found' } };
+      }
+
+      const saved = fromFirestoreFields(messageDocument.fields);
+      if (!HELPABLE_EVENT_TYPES.has(String(saved.locationData?.eventType || ''))) {
+        return { commit: false, value: { ok: false, reason: 'not-helpable' } };
+      }
+      if (String(saved.username || '') !== ownerUsername) {
+        return { commit: false, value: { ok: false, reason: 'not-owner' } };
+      }
+
+      const helpUsers = Array.isArray(saved.helpUsers) ? saved.helpUsers : [];
+      if (!helpUsers.includes(helperUsername)) {
+        return { commit: false, value: { ok: false, reason: 'not-helper' } };
+      }
+
+      const confirmedUsers = Array.isArray(saved.helpConfirmedUsers)
+        ? [...saved.helpConfirmedUsers]
+        : [];
+      const pointDocument = await readFirestoreDocumentInTransaction(pointsPath, transaction);
+      const account = pointDocument?.fields ? fromFirestoreFields(pointDocument.fields) : { points: 0 };
+      const currentPoints = Math.max(0, Math.floor(Number(account.points || 0)));
+
+      if (confirmedUsers.includes(helperUsername)) {
+        return {
+          commit: false,
+          value: {
+            ok: true,
+            alreadyConfirmed: true,
+            helperUsername,
+            points: currentPoints,
+            helpConfirmedUsers: confirmedUsers
+          }
+        };
+      }
+
+      const updatedConfirmedUsers = [...new Set([...confirmedUsers, helperUsername])]
+        .filter(item => typeof item === 'string' && item.trim())
+        .map(item => item.trim().slice(0, 50))
+        .slice(0, 100);
+      const newPoints = currentPoints + POINTS_PER_HELP;
+
+      // ポイント残高と投稿側の確認済み一覧を1回のcommitで更新します。
+      // 片方だけが保存される状態を防ぎ、同時確認時の二重付与も抑止します。
+      return {
+        writes: [
+          createTransactionUpdate(pointsPath, {
+            username: helperUsername,
+            points: newPoints
+          }),
+          createTransactionUpdate(messagePath, {
+            helpConfirmedUsers: updatedConfirmedUsers
+          })
+        ],
+        value: {
+          ok: true,
+          helperUsername,
+          points: newPoints,
+          earned: POINTS_PER_HELP,
+          helpConfirmedUsers: updatedConfirmedUsers
+        }
+      };
+    });
+
+    if (!result?.ok) {
+      if (typeof ack === 'function') ack(result || { ok: false, reason: 'server-error' });
       return;
     }
 
-    if (!HELPABLE_EVENT_TYPES.has(saved.eventType)) {
-      if (typeof ack === 'function') ack({ ok: false, reason: 'not-helpable' });
+    if (result.alreadyConfirmed) {
+      if (typeof ack === 'function') ack(result);
       return;
     }
-
-    if (saved.username !== ownerUsername) {
-      if (typeof ack === 'function') ack({ ok: false, reason: 'not-owner' });
-      return;
-    }
-
-    if (!saved.helpUsers.includes(helperUsername)) {
-      if (typeof ack === 'function') ack({ ok: false, reason: 'not-helper' });
-      return;
-    }
-
-    const confirmedUsers = Array.isArray(saved.helpConfirmedUsers)
-      ? [...saved.helpConfirmedUsers]
-      : [];
-
-    if (confirmedUsers.includes(helperUsername)) {
-      if (typeof ack === 'function') ack({
-        ok: true,
-        alreadyConfirmed: true,
-        helperUsername,
-        helpConfirmedUsers: confirmedUsers
-      });
-      return;
-    }
-
-    // 現在の残高を取得して、助け合い確認の20ptを加算します。
-    // 注意：残高更新と確認者一覧の保存は別々のFirestore書き込みです。
-    // 同時リクエストまで含む厳密な二重付与防止には、Firestoreトランザクション等で一体化する余地があります。
-    const currentPoints = await getPoints(helperUsername);
-    const newPoints = currentPoints + POINTS_PER_HELP;
-    await setPoints(helperUsername, newPoints);
-    const updatedConfirmedUsers = await markHelpConfirmed(id, helperUsername, confirmedUsers);
 
     socket.server.emit('region-points-updated', {
       username: helperUsername,
-      points: newPoints,
+      points: result.points,
       earned: POINTS_PER_HELP,
       messageId: id,
       reason: 'help-confirmed',
@@ -418,14 +611,14 @@ async function confirmHelp(socket, payload = {}, ack) {
       helperUsername,
       confirmedBy: ownerUsername,
       points: POINTS_PER_HELP,
-      helpConfirmedUsers: updatedConfirmedUsers
+      helpConfirmedUsers: result.helpConfirmedUsers
     });
 
     if (typeof ack === 'function') ack({
       ok: true,
       helperUsername,
       points: POINTS_PER_HELP,
-      helpConfirmedUsers: updatedConfirmedUsers
+      helpConfirmedUsers: result.helpConfirmedUsers
     });
   } catch (error) {
     console.error('Regional points confirmation failed:', error);
