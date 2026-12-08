@@ -15,6 +15,12 @@
     return normalizeText(clone.textContent);
   }
 
+  /**
+   * 【チャット投稿と地図ピンの対応付け】
+   * まず投稿IDをキーにしたMapからピンを検索し、通常はこの方法で対応付けます。
+   * IDで見つからない場合は、地図上のマーカーのポップアップ本文とチャット本文を照合します。
+   * 対応するマーカーが見つからなければnullを返し、誤った場所へ移動しないようにします。
+   */
   function findMarkerForMessageText(messageText, article) {
     const map = window.ruralMap;
     if (!map || !messageText) return null;
@@ -37,6 +43,12 @@
     return candidates[candidates.length - 1] || null;
   }
 
+  /**
+   * 【チャットから地図を開くリンクの設定】
+   * 位置情報を持つ通常投稿だけに操作を追加し、返信投稿には地図リンクを付けません。
+   * 投稿本文をクリックするかEnter／Spaceキーを押すと、対応するピンへ地図を移動して詳細を開きます。
+   * 画面の再描画で同じイベントが重複登録されないよう、設定済みフラグも確認します。
+   */
   function attachMapLink(article) {
     if (!article) return;
 
