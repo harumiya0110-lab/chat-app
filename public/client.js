@@ -275,14 +275,26 @@ function mediaSizeLabel(bytes) {
   return `${(Number(bytes || 0) / 1024 / 1024).toFixed(1)}MB`;
 }
 
+function resolveBackendUrl(path) {
+  const value = String(path || '').trim();
+  if (!value) return '';
+  const backendBase = String(window.RURAL_BACKEND_URL || window.location.origin).replace(/\/+$/, '');
+  try {
+    return new URL(value, `${backendBase}/`).href;
+  } catch {
+    return '';
+  }
+}
+
 function appendMediaToMessage(item, media) {
   if (!item || !media || !media.mediaUrl) return;
   item.querySelector('.message-attachment')?.remove();
 
   const host = document.createElement('div');
   host.className = 'message-attachment';
-  const mediaUrl = String(media.mediaUrl || '').trim();
-  const thumbUrl = String(media.thumbnailUrl || '').trim();
+  const mediaUrl = resolveBackendUrl(media.mediaUrl);
+  const thumbUrl = resolveBackendUrl(media.thumbnailUrl);
+  if (!mediaUrl) return;
 
   if (media.type === 'image') {
     const link = document.createElement('a');
@@ -331,11 +343,13 @@ function updateMapMarkerMedia(messageId, media) {
   const basePopup = String(marker.__basePopup || '');
   if (!basePopup) return;
 
-  const thumb = media.thumbnailUrl
-    ? `<br><a href="${escapeHtml(media.mediaUrl || '')}" target="_blank" rel="noopener noreferrer"><img class="map-popup-media-thumb" src="${escapeHtml(media.thumbnailUrl)}" alt="投稿メディア"></a>`
+  const mediaUrl = resolveBackendUrl(media.mediaUrl);
+  const thumbnailUrl = resolveBackendUrl(media.thumbnailUrl);
+  const thumb = thumbnailUrl
+    ? `<br><a href="${escapeHtml(mediaUrl)}" target="_blank" rel="noopener noreferrer"><img class="map-popup-media-thumb" src="${escapeHtml(thumbnailUrl)}" alt="投稿メディア"></a>`
     : '';
-  const videoLink = media.type === 'video' && !media.thumbnailUrl
-    ? `<br><a href="${escapeHtml(media.mediaUrl || '')}" target="_blank" rel="noopener noreferrer">🎞️ 動画を見る</a>`
+  const videoLink = media.type === 'video' && !thumbnailUrl && mediaUrl
+    ? `<br><a href="${escapeHtml(mediaUrl)}" target="_blank" rel="noopener noreferrer">🎞️ 動画を見る</a>`
     : '';
   marker.setPopupContent(basePopup + thumb + videoLink);
   window.ruralRefreshMapPopupActions?.(marker);
@@ -1230,7 +1244,8 @@ async function sendTextMessage(overrideText = null, overrideReplyTarget = undefi
     : (replyTarget?.id ? '返信を投稿しています…' : '投稿しています…'));
 
   try {
-    const response = await fetch('/api/messages', {
+    const backendBase = String(window.RURAL_BACKEND_URL || window.location.origin).replace(/\/+$/, '');
+    const response = await fetch(`${backendBase}/api/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
