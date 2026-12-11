@@ -141,9 +141,9 @@
 
     const names = document.createElement('div');
     names.className = 'map-help-people map-event-interest-names';
-    if (!marker.__eventInterestLoaded && marker.__eventInterestLoading) {
+    if (!marker.__eventInterestLoaded) {
       names.textContent = '参加者を読み込んでいます…';
-    } else if (!marker.__eventInterestLoaded || marker.__eventInterestError) {
+    } else if (marker.__eventInterestError) {
       names.textContent = '参加者情報を取得できませんでした。';
     } else if (!users.length) {
       names.textContent = 'まだ登録した人はいません。';
