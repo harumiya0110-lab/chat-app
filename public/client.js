@@ -756,7 +756,7 @@ function buildMessageElement(data) {
   item.dataset.helpUsers = JSON.stringify(Array.isArray(data.helpUsers) ? data.helpUsers : []);
   item.dataset.helpConfirmedUsers = JSON.stringify(Array.isArray(data.helpConfirmedUsers) ? data.helpConfirmedUsers : []);
   item.dataset.status = data.status === 'resolved' ? 'resolved' : 'open';
-  item.dataset.reactions = JSON.stringify(data.reactions || { like: [], helpful: [], thanks: [] });
+  item.dataset.reactions = JSON.stringify(data.reactions || { like: [], thanks: [] });
   item.dataset.messageText = String(data.message || data.text || '').slice(0, 2000);
   item.dataset.replyToId = replyToId;
   if (data.media) appendMediaToMessage(item, data.media);
