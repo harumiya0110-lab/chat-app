@@ -1,7 +1,6 @@
 (() => {
   const ownerMarkers = new Set();
   let markerCounter = 0;
-  const EVENT_INTEREST_STORAGE_KEY = 'rural-event-interest:';
 
   function sameLocation(a, b) {
     if (!a || !b) return false;
@@ -33,62 +32,59 @@
     return candidates[candidates.length - 1] || null;
   }
 
-  function getEventInterestUserPrefix() {
-    const username = String(typeof currentUsername !== 'undefined' ? currentUsername : '').normalize('NFC').trim();
-    return username ? EVENT_INTEREST_STORAGE_KEY + encodeURIComponent(username) + ':' : '';
-  }
-
-  function getEventInterestKey(marker) {
-    const id = String(marker?.__deleteMessageId || '').trim();
-    const userPrefix = getEventInterestUserPrefix();
-    return id && userPrefix ? userPrefix + id : '';
+  function getEventInterestUsers(marker) {
+    return Array.isArray(marker?.__eventInterestUsers)
+      ? [...new Set(marker.__eventInterestUsers.map(name => String(name || '').trim()).filter(Boolean))]
+      : [];
   }
 
   function isEventInterested(marker) {
-    const key = getEventInterestKey(marker);
-    if (!key) return false;
-    try { return localStorage.getItem(key) === '1'; } catch { return false; }
+    const username = String(currentUsername || '').normalize('NFC').trim();
+    return Boolean(username) && getEventInterestUsers(marker).some(name => name.normalize('NFC') === username);
   }
 
-  function setEventInterested(marker, interested) {
-    const key = getEventInterestKey(marker);
-    if (!key) return false;
-    try {
-      if (interested) localStorage.setItem(key, '1');
-      else localStorage.removeItem(key);
+  function applyEventInterestStatus(marker, data) {
+    if (!marker || !data?.ok) return;
+    marker.__eventInterestUsers = Array.isArray(data.users) ? data.users : [];
+    marker.__eventInterestCount = Number.isFinite(Number(data.count)) ? Number(data.count) : marker.__eventInterestUsers.length;
+    marker.__eventInterestLoaded = true;
+    marker.__eventInterestError = false;
+  }
 
-      const id = String(marker?.__deleteMessageId || '').trim();
-      if (id) {
-        window.dispatchEvent(new CustomEvent('rural-event-interest-changed', {
-          detail: { id, interested: Boolean(interested), source: 'map' }
-        }));
+  function loadEventInterestStatus(marker, force = false) {
+    const id = String(marker?.__deleteMessageId || '').trim();
+    if (!id || typeof socket === 'undefined') return;
+    if (marker.__eventInterestLoading || (marker.__eventInterestLoaded && !force)) return;
+
+    marker.__eventInterestLoading = true;
+    socket.timeout(10000).emit('get-event-interest', { id }, (err, result) => {
+      marker.__eventInterestLoading = false;
+      marker.__eventInterestLoaded = true;
+      if (err || !result?.ok) {
+        marker.__eventInterestError = true;
+        console.warn('イベント参加者の取得に失敗しました:', result?.reason || err);
+      } else {
+        applyEventInterestStatus(marker, result);
       }
-      return true;
-    } catch {
-      return false;
-    }
+      if (marker.isPopupOpen?.()) refreshPopupActions(marker);
+      window.dispatchEvent(new CustomEvent('rural-event-interest-status-updated', {
+        detail: { id, users: getEventInterestUsers(marker), count: getEventInterestUsers(marker).length }
+      }));
+    });
   }
 
-  function refreshMapEventInterest(messageId) {
-    const id = String(messageId || '').trim();
+  function refreshMapEventInterest(data) {
+    const id = String(data?.id || '').trim();
     if (!id) return;
-
     const marker = window.ruralMarkerByMessageId?.get(id) ||
       [...ownerMarkers].find(item => String(item?.__deleteMessageId || '').trim() === id);
-    if (!marker || !marker.isPopupOpen?.()) return;
-
-    refreshPopupActions(marker);
+    if (!marker) return;
+    applyEventInterestStatus(marker, { ...data, ok: true });
+    if (marker.isPopupOpen?.()) refreshPopupActions(marker);
   }
 
-  window.addEventListener('rural-event-interest-changed', event => {
-    refreshMapEventInterest(event.detail?.id);
-  });
-
-  window.addEventListener('storage', event => {
-    const key = String(event.key || '');
-    const userPrefix = getEventInterestUserPrefix();
-    if (!userPrefix || !key.startsWith(userPrefix)) return;
-    refreshMapEventInterest(key.slice(userPrefix.length));
+  socket.on('event-interest-updated', data => {
+    refreshMapEventInterest(data);
   });
 
   function isMeetingMarker(marker) {
@@ -123,6 +119,7 @@
 
   function renderEventVisitStatus(actions, marker) {
     const isOwner = String(marker.__deleteOwnerName || '').normalize('NFC') === String(currentUsername || '').trim().normalize('NFC');
+    const users = getEventInterestUsers(marker);
     const interested = isEventInterested(marker);
 
     actions.innerHTML = '';
@@ -137,40 +134,68 @@
       : '📅 気になるイベントを見つけたら「行ってみたい」に登録できます。';
     block.appendChild(description);
 
+    const count = document.createElement('div');
+    count.className = 'map-help-count map-event-interest-count';
+    count.textContent = '👥 行ってみたい：' + users.length + '人';
+    block.appendChild(count);
+
+    const names = document.createElement('div');
+    names.className = 'map-help-people map-event-interest-names';
+    if (!marker.__eventInterestLoaded && marker.__eventInterestLoading) {
+      names.textContent = '参加者を読み込んでいます…';
+    } else if (!marker.__eventInterestLoaded || marker.__eventInterestError) {
+      names.textContent = '参加者情報を取得できませんでした。';
+    } else if (!users.length) {
+      names.textContent = 'まだ登録した人はいません。';
+    } else {
+      const visibleNames = users.slice(0, 20);
+      const extra = users.length > visibleNames.length ? '、ほか' + (users.length - visibleNames.length) + '人' : '';
+      names.textContent = '参加者：' + visibleNames.join('、') + extra;
+    }
+    block.appendChild(names);
+
     if (!isOwner) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = interested ? 'map-event-interest-btn interested' : 'map-event-interest-btn';
       button.textContent = interested ? '✅ 行ってみたい（登録済み）' : '📅 行ってみたい';
+      button.disabled = !marker.__eventInterestLoaded || marker.__eventInterestLoading;
 
       button.addEventListener('click', () => {
-        const next = !isEventInterested(marker);
+        const id = String(marker.__deleteMessageId || '').trim();
+        if (!id) return;
         button.disabled = true;
         button.textContent = '更新中…';
 
-        const saved = setEventInterested(marker, next);
-        button.disabled = false;
-
-        if (!saved) {
-          button.textContent = next ? '✅ 行ってみたい（登録済み）' : '📅 行ってみたい';
-          if (typeof setStatus === 'function') {
-            setStatus('行ってみたいの保存に失敗しました。');
+        socket.timeout(10000).emit('toggle-event-interest', { id }, (err, result) => {
+          if (err || !result?.ok) {
+            button.disabled = false;
+            button.textContent = isEventInterested(marker) ? '✅ 行ってみたい（登録済み）' : '📅 行ってみたい';
+            if (typeof setStatus === 'function') {
+              setStatus(result?.reason === 'unauthorized'
+                ? 'チャットに参加してから登録してください。'
+                : result?.reason === 'not-event'
+                  ? 'イベント投稿ではありません。'
+                  : '「行ってみたい」の更新に失敗しました。');
+            }
+            return;
           }
-          return;
-        }
 
-        renderEventVisitStatus(actions, marker);
-        if (typeof setStatus === 'function') {
-          setStatus(next
-            ? '「行ってみたい」に登録しました。'
-            : '「行ってみたい」を取り消しました。');
-        }
+          applyEventInterestStatus(marker, result);
+          if (marker.isPopupOpen?.()) refreshPopupActions(marker);
+          if (typeof setStatus === 'function') {
+            setStatus(result.interested
+              ? '「行ってみたい」に登録しました。'
+              : '「行ってみたい」を取り消しました。');
+          }
+        });
       });
 
       block.appendChild(button);
     }
 
     actions.appendChild(block);
+    loadEventInterestStatus(marker);
   }
 
   function renderTrafficThanksStatus(actions, marker) {
