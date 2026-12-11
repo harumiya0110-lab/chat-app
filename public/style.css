@@ -1259,7 +1259,6 @@ body[data-rural-theme] .messages .message-bubble audio{
 }
 .messages .message-actions .message-action-btn[data-reaction="like"]{color:#315b86!important}
 .messages .message-actions .message-action-btn[data-reaction="thanks"]{color:#b24c73!important}
-.messages .message-actions .message-action-btn[data-reaction="helpful"]{color:#47704f!important}
 .messages .message-actions .message-action-btn.active{
   background:color-mix(in srgb,var(--theme-main-soft,#edf3eb) 92%,transparent)!important;
   color:var(--theme-text,#294237)!important;
