@@ -530,6 +530,89 @@ async function toggleHelper(id, username) {
   return { ok: true, helping, helpUsers, count: helpUsers.length, helpConfirmedUsers: saved.helpConfirmedUsers };
 }
 
+function cleanEventInterestNames(values) {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values
+    .filter(value => typeof value === 'string' && value.trim())
+    .map(value => value.trim().normalize('NFC').slice(0, 50)))]
+    .slice(0, 200);
+}
+
+async function loadEventInterestNames(id) {
+  const safeId = encodeURIComponent(String(id || '').trim());
+  if (!safeId) return [];
+  if (!enabled) return cleanEventInterestNames(eventInterestMemory.get(id) || []);
+
+  const result = await firestoreRequest(`/messages/${safeId}/eventInterests?pageSize=200`, { method: 'GET' });
+  const names = (Array.isArray(result?.documents) ? result.documents : [])
+    .map(document => {
+      const fields = fromFirestoreFields(document.fields || {});
+      return String(fields.username || decodeURIComponent(String(document.name || '').split('/').pop() || '')).trim();
+    });
+  return cleanEventInterestNames(names);
+}
+
+async function getEventInterestStatus(id) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return { ok: false, reason: 'invalid' };
+
+  if (enabled) {
+    const saved = await getSavedMessage(cleanId);
+    if (!saved) return { ok: false, reason: 'not-found' };
+    if (saved.locationData?.eventType !== 'イベント') return { ok: false, reason: 'not-event' };
+  }
+
+  const users = await loadEventInterestNames(cleanId);
+  return { ok: true, id: cleanId, users, count: users.length };
+}
+
+async function toggleEventInterest(id, username) {
+  const cleanId = String(id || '').trim();
+  const cleanUsername = String(username || '').trim().normalize('NFC').slice(0, 50);
+  if (!cleanId || !cleanUsername) return { ok: false, reason: 'invalid' };
+
+  if (!enabled) {
+    const users = cleanEventInterestNames(eventInterestMemory.get(cleanId) || []);
+    const index = users.indexOf(cleanUsername);
+    if (index >= 0) users.splice(index, 1);
+    else if (users.length < 200) users.push(cleanUsername);
+    eventInterestMemory.set(cleanId, users);
+    return { ok: true, id: cleanId, interested: users.includes(cleanUsername), users, count: users.length };
+  }
+
+  const saved = await getSavedMessage(cleanId);
+  if (!saved) return { ok: false, reason: 'not-found' };
+  if (saved.locationData?.eventType !== 'イベント') return { ok: false, reason: 'not-event' };
+
+  const safeId = encodeURIComponent(cleanId);
+  const safeUsername = encodeURIComponent(cleanUsername);
+  const documentPath = `/messages/${safeId}/eventInterests/${safeUsername}`;
+  let alreadyInterested = false;
+  try {
+    await firestoreRequest(documentPath, { method: 'GET' });
+    alreadyInterested = true;
+  } catch (error) {
+    if (Number(error?.status) !== 404) throw error;
+  }
+
+  if (alreadyInterested) {
+    await firestoreRequest(documentPath, { method: 'DELETE' });
+  } else {
+    await firestoreRequest(documentPath + '?updateMask.fieldPaths=username&updateMask.fieldPaths=createdAt', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        fields: {
+          username: firestoreValue(cleanUsername),
+          createdAt: firestoreValue(new Date().toISOString())
+        }
+      })
+    });
+  }
+
+  const users = await loadEventInterestNames(cleanId);
+  return { ok: true, id: cleanId, interested: users.includes(cleanUsername), users, count: users.length };
+}
+
 async function loadMessagePage(pageToken = '', pageSize = 50) {
   if (!enabled) return { messages: [], nextPageToken: '' };
 
@@ -596,6 +679,8 @@ async function warmRecentMessageHistory() {
 const usernameBySocketId = new Map();
 const historyCursorBySocketId = new Map();
 const adminBySocketId = new Map();
+// Firestoreが無効な開発環境でも、サーバー稼働中は参加者を全ユーザーで共有します。
+const eventInterestMemory = new Map();
 const originalServerEmit = SocketIOServer.prototype.emit;
 SocketIOServer.prototype.emit = function(eventName, ...args) {
   if (eventName === 'message-media-attached' && enabled) {
@@ -832,6 +917,33 @@ SocketIOServer.prototype.on = function(eventName, listener) {
       if (!username || !id) return typeof ack === 'function' && ack({ ok: false, reason: 'unauthorized' });
       try { const result = await toggleHelper(id, username); if (result.ok) socket.server.emit('map-pin-help-updated', { id, helpUsers: result.helpUsers, count: result.count, helpConfirmedUsers: result.helpConfirmedUsers || [] }); if (typeof ack === 'function') ack(result); }
       catch (error) { console.error('Firestore helper update failed:', error); if (typeof ack === 'function') ack({ ok: false, reason: 'server-error' }); }
+    });
+
+    socket.on('get-event-interest', async (payload = {}, ack) => {
+      const username = usernameBySocketId.get(socket.id);
+      const id = typeof payload.id === 'string' ? payload.id.trim() : '';
+      if (!username || !id) return typeof ack === 'function' && ack({ ok: false, reason: 'unauthorized' });
+      try {
+        const result = await getEventInterestStatus(id);
+        if (typeof ack === 'function') ack(result);
+      } catch (error) {
+        console.error('Event interest load failed:', error);
+        if (typeof ack === 'function') ack({ ok: false, reason: 'server-error' });
+      }
+    });
+
+    socket.on('toggle-event-interest', async (payload = {}, ack) => {
+      const username = usernameBySocketId.get(socket.id);
+      const id = typeof payload.id === 'string' ? payload.id.trim() : '';
+      if (!username || !id) return typeof ack === 'function' && ack({ ok: false, reason: 'unauthorized' });
+      try {
+        const result = await toggleEventInterest(id, username);
+        if (result.ok) socket.server.emit('event-interest-updated', result);
+        if (typeof ack === 'function') ack(result);
+      } catch (error) {
+        console.error('Event interest update failed:', error);
+        if (typeof ack === 'function') ack({ ok: false, reason: 'server-error' });
+      }
     });
 
     const originalSocketEmit = socket.emit.bind(socket);
