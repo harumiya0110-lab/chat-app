@@ -1939,3 +1939,45 @@ select:focus-visible{
 /* イベント投稿の開催日時表示 */
 .message-event-schedule{display:block;margin:7px 0;padding:7px 10px;border:1px solid rgba(229,138,58,.35);border-radius:9px;background:#fff7ea;color:#7a4f1f;font-size:12px;font-weight:700;line-height:1.45}
 .map-event-schedule{display:inline-block;margin:6px 0 3px;padding:5px 8px;border:1px solid rgba(229,138,58,.35);border-radius:8px;background:#fff7ea;color:#7a4f1f;font-size:12px;font-weight:700;line-height:1.4}
+
+/* 地図ピン投稿の画像・動画がチャット欄からはみ出さないようにする */
+.messages .message,
+.messages .message-bubble,
+.messages .message-attachment{
+  box-sizing:border-box;
+  min-width:0;
+  max-width:100%;
+}
+.messages .message{
+  width:100%;
+}
+.messages .message-bubble{
+  overflow-wrap:anywhere;
+}
+.messages .message-attachment{
+  display:block;
+  width:100%;
+  overflow:hidden;
+}
+.messages .message-attachment a{
+  display:block;
+  width:100%;
+  max-width:min(100%,420px);
+  box-sizing:border-box;
+}
+.messages .message-attachment img,
+.messages .message-attachment video{
+  display:block;
+  width:100%;
+  max-width:100%;
+  height:auto;
+  max-height:320px;
+  object-fit:contain;
+  box-sizing:border-box;
+}
+@media(max-width:650px){
+  .messages .message-attachment img,
+  .messages .message-attachment video{
+    max-height:260px;
+  }
+}
