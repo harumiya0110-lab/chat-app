@@ -252,7 +252,7 @@
 
         marker.__reactions = result.reactions && typeof result.reactions === 'object'
           ? result.reactions
-          : { like: [], helpful: [], thanks: [] };
+          : { like: [], thanks: [] };
         renderTrafficThanksStatus(actions, marker);
 
         if (typeof setStatus === 'function') {
@@ -560,7 +560,7 @@
     marker.__eventType = null;
     marker.__helpUsers = [];
     marker.__helpConfirmedUsers = [];
-    marker.__reactions = { like: [], helpful: [], thanks: [] };
+    marker.__reactions = { like: [], thanks: [] };
     return marker;
   };
 
@@ -578,7 +578,7 @@
     marker.__helpConfirmedUsers = Array.isArray(data.helpConfirmedUsers) ? data.helpConfirmedUsers : [];
     marker.__reactions = data.reactions && typeof data.reactions === 'object'
       ? data.reactions
-      : { like: [], helpful: [], thanks: [] };
+      : { like: [], thanks: [] };
     ownerMarkers.add(marker);
     addDeleteControl(marker);
   }
@@ -600,7 +600,7 @@
 
     layer.__reactions = data.reactions && typeof data.reactions === 'object'
       ? data.reactions
-      : { like: [], helpful: [], thanks: [] };
+      : { like: [], thanks: [] };
 
     const popup = layer.getPopup?.();
     const popupElement = popup?.getElement?.();
