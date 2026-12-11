@@ -42,6 +42,8 @@ const ruralMarkerByMessageId = new Map();
 window.ruralMarkerByMessageId = ruralMarkerByMessageId;
 
 const markerLocationCache = new Map();
+// 添付イベントが地図ピン生成より先に届いた場合に、メディア情報を一時保持します。
+const pendingMapMarkerMedia = new Map();
 let mapLocationSystemMessage = null;
 
 const $ = (id) => document.getElementById(id);
@@ -333,26 +335,53 @@ function appendMediaToMessage(item, media) {
   if (bubble) bubble.appendChild(host);
 }
 
-function updateMapMarkerMedia(messageId, media) {
-  const id = String(messageId || '').trim();
-  if (!id || !media) return;
-  const marker = ruralMarkerByMessageId.get(id);
-  if (!marker) return;
+function buildMapMarkerPopupHtml(marker) {
+  const basePopup = String(marker?.__basePopup || '');
+  if (!basePopup) return '';
 
-  marker.__media = media;
-  const basePopup = String(marker.__basePopup || '');
-  if (!basePopup) return;
+  const areaHtml = String(marker.__areaHtml || '');
+  const media = marker.__media;
+  if (!media) return basePopup + areaHtml;
 
   const mediaUrl = resolveBackendUrl(media.mediaUrl);
   const thumbnailUrl = resolveBackendUrl(media.thumbnailUrl);
-  const thumb = thumbnailUrl
-    ? `<br><a href="${escapeHtml(mediaUrl)}" target="_blank" rel="noopener noreferrer"><img class="map-popup-media-thumb" src="${escapeHtml(thumbnailUrl)}" alt="投稿メディア"></a>`
+  const previewUrl = thumbnailUrl || (media.type === 'image' ? mediaUrl : '');
+  const linkUrl = mediaUrl || previewUrl;
+  const thumb = previewUrl
+    ? `<br><a href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer"><img class="map-popup-media-thumb" src="${escapeHtml(previewUrl)}" alt="投稿画像"></a>`
     : '';
-  const videoLink = media.type === 'video' && !thumbnailUrl && mediaUrl
+  const videoLink = media.type === 'video' && !previewUrl && mediaUrl
     ? `<br><a href="${escapeHtml(mediaUrl)}" target="_blank" rel="noopener noreferrer">🎞️ 動画を見る</a>`
     : '';
-  marker.setPopupContent(basePopup + thumb + videoLink);
+
+  return basePopup + areaHtml + thumb + videoLink;
+}
+
+function refreshMapMarkerPopupContent(marker) {
+  if (!marker || typeof marker.setPopupContent !== 'function') return;
+  const html = buildMapMarkerPopupHtml(marker);
+  if (!html) return;
+  marker.setPopupContent(html);
   window.ruralRefreshMapPopupActions?.(marker);
+}
+
+function updateMapMarkerMedia(messageId, media) {
+  const id = String(messageId || '').trim();
+  if (!id || !media) return;
+
+  const marker = ruralMarkerByMessageId.get(id);
+  if (!marker) {
+    pendingMapMarkerMedia.set(id, media);
+    // ピンが生成されないケースで一時データが増え続けないよう上限を設けます。
+    if (pendingMapMarkerMedia.size > 100) {
+      const oldestId = pendingMapMarkerMedia.keys().next().value;
+      pendingMapMarkerMedia.delete(oldestId);
+    }
+    return;
+  }
+
+  marker.__media = media;
+  refreshMapMarkerPopupContent(marker);
 }
 
 async function prepareImageFile(file) {
@@ -1598,33 +1627,26 @@ function addMarker(message) {
   const marker = L.marker([lat, lng], { icon }).addTo(map).bindPopup(popup);
   marker.__messageId = messageId;
   marker.__basePopup = popup;
-  marker.__media = message.media || null;
-  if (message.media) {
-    const thumb = message.media.thumbnailUrl
-      ? `<br><a href="${escapeHtml(message.media.mediaUrl || '')}" target="_blank" rel="noopener noreferrer"><img class="map-popup-media-thumb" src="${escapeHtml(message.media.thumbnailUrl)}" alt="投稿メディア"></a>`
-      : '';
-    const videoLink = message.media.type === 'video' && !message.media.thumbnailUrl
-      ? `<br><a href="${escapeHtml(message.media.mediaUrl || '')}" target="_blank" rel="noopener noreferrer">🎞️ 動画を見る</a>`
-      : '';
-    marker.setPopupContent(popup + thumb + videoLink);
-  }
+  marker.__areaHtml = '';
+  marker.__media = message.media || (messageId ? pendingMapMarkerMedia.get(messageId) : null) || null;
+  if (messageId) pendingMapMarkerMedia.delete(messageId);
+  if (marker.__media) refreshMapMarkerPopupContent(marker);
+
   marker.on('click', async () => {
-    marker.setPopupContent(`${popup}<br><span>📍 県・市を確認しています…</span>`);
-    window.ruralRefreshMapPopupActions?.(marker);
+    marker.__areaHtml = '<br><span>📍 県・市を確認しています…</span>';
+    refreshMapMarkerPopupContent(marker);
     const location = await fetchMarkerArea({ lat, lng });
     if (location?.error) {
-      marker.setPopupContent(`${popup}<br><strong>📍 ${escapeHtml(location.error)}</strong>`);
+      marker.__areaHtml = `<br><strong>📍 ${escapeHtml(location.error)}</strong>`;
     } else {
       const prefecture = String(location?.prefecture || '').trim();
       const city = String(location?.city || '').trim();
       const area = [prefecture, city].filter(Boolean).join('');
-      marker.setPopupContent(
-        area
-          ? `${popup}<br><strong>📍 ${escapeHtml(area)}</strong>`
-          : `${popup}<br><strong>📍 都道府県・市区町村を特定できませんでした。</strong>`
-      );
+      marker.__areaHtml = area
+        ? `<br><strong>📍 ${escapeHtml(area)}</strong>`
+        : '<br><strong>📍 都道府県・市区町村を特定できませんでした。</strong>';
     }
-    window.ruralRefreshMapPopupActions?.(marker);
+    refreshMapMarkerPopupContent(marker);
     void showMarkerAreaInChat(marker);
     window.dispatchEvent(new CustomEvent('rural-map-marker-clicked', { detail: { marker, messageId } }));
   });
