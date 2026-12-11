@@ -531,6 +531,12 @@
     .map-event-interest-btn:hover:not(:disabled){background:#fff0b8}
     .map-event-interest-btn.interested{border-color:#d6a83d;background:#fff2b8;color:#694d0b}
     .map-event-interest-btn:disabled{opacity:.65;cursor:wait}
+    .map-event-interest-count,
+    .map-event-interest-names{
+      color:#263a31!important;
+      font-weight:600;
+      line-height:1.6;
+    }
     .map-traffic-thanks-block{margin-top:8px;padding:9px 10px;border:1px solid #e1d7be;background:#fffaf0;border-radius:10px}
     .map-traffic-thanks-block .map-help-count{margin-top:5px}
     .map-traffic-thanks-btn{width:100%;border:1px solid #d6b36a;background:#fff3cd;color:#6b5117;border-radius:9px;padding:9px 10px;margin-top:7px;font:inherit;font-size:12px;font-weight:800;cursor:pointer}
