@@ -33,9 +33,15 @@
     return candidates[candidates.length - 1] || null;
   }
 
+  function getEventInterestUserPrefix() {
+    const username = String(typeof currentUsername !== 'undefined' ? currentUsername : '').normalize('NFC').trim();
+    return username ? EVENT_INTEREST_STORAGE_KEY + encodeURIComponent(username) + ':' : '';
+  }
+
   function getEventInterestKey(marker) {
     const id = String(marker?.__deleteMessageId || '').trim();
-    return id ? EVENT_INTEREST_STORAGE_KEY + id : '';
+    const userPrefix = getEventInterestUserPrefix();
+    return id && userPrefix ? userPrefix + id : '';
   }
 
   function isEventInterested(marker) {
@@ -80,8 +86,9 @@
 
   window.addEventListener('storage', event => {
     const key = String(event.key || '');
-    if (!key.startsWith(EVENT_INTEREST_STORAGE_KEY)) return;
-    refreshMapEventInterest(key.slice(EVENT_INTEREST_STORAGE_KEY.length));
+    const userPrefix = getEventInterestUserPrefix();
+    if (!userPrefix || !key.startsWith(userPrefix)) return;
+    refreshMapEventInterest(key.slice(userPrefix.length));
   });
 
   function isMeetingMarker(marker) {
