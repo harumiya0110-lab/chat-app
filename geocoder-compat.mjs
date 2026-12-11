@@ -248,7 +248,7 @@ function jsonResponse(data) {
 }
 
 globalThis.fetch = async (input, init) => {
-  const requestUrl = typeof input === 'string' ? input : input?.url || '';
+  const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url || '';
 
   if (requestUrl.startsWith('https://nominatim.openstreetmap.org/reverse')) {
     const originalUrl = new URL(requestUrl);
