@@ -20,8 +20,7 @@
 
   const REACTION_TYPES = [
     { key: 'like', label: '👍', title: 'いいね' },
-    { key: 'thanks', label: '🙏', title: 'ありがとう' },
-    { key: 'helpful', label: '👌', title: 'グッド' }
+    { key: 'thanks', label: '🙏', title: 'ありがとう' }
   ];
   const HELPABLE_EVENT_TYPE = '助け合い';
   const EVENT_EVENT_TYPE = 'イベント';
@@ -204,10 +203,9 @@
       const raw = JSON.parse(item.dataset.reactions || '{}');
       return {
         like: Array.isArray(raw.like) ? raw.like : [],
-        helpful: Array.isArray(raw.helpful) ? raw.helpful : [],
         thanks: Array.isArray(raw.thanks) ? raw.thanks : []
       };
-    } catch { return { like: [], helpful: [], thanks: [] }; }
+    } catch { return { like: [], thanks: [] }; }
   }
 
   function getHelpUsers(item) {
