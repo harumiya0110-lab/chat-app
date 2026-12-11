@@ -50,11 +50,39 @@
     try {
       if (interested) localStorage.setItem(key, '1');
       else localStorage.removeItem(key);
+
+      const id = String(marker?.__deleteMessageId || '').trim();
+      if (id) {
+        window.dispatchEvent(new CustomEvent('rural-event-interest-changed', {
+          detail: { id, interested: Boolean(interested), source: 'map' }
+        }));
+      }
       return true;
     } catch {
       return false;
     }
   }
+
+  function refreshMapEventInterest(messageId) {
+    const id = String(messageId || '').trim();
+    if (!id) return;
+
+    const marker = window.ruralMarkerByMessageId?.get(id) ||
+      [...ownerMarkers].find(item => String(item?.__deleteMessageId || '').trim() === id);
+    if (!marker || !marker.isPopupOpen?.()) return;
+
+    refreshPopupActions(marker);
+  }
+
+  window.addEventListener('rural-event-interest-changed', event => {
+    refreshMapEventInterest(event.detail?.id);
+  });
+
+  window.addEventListener('storage', event => {
+    const key = String(event.key || '');
+    if (!key.startsWith(EVENT_INTEREST_STORAGE_KEY)) return;
+    refreshMapEventInterest(key.slice(EVENT_INTEREST_STORAGE_KEY.length));
+  });
 
   function isMeetingMarker(marker) {
     if (marker?.__eventType === 'イベント') return true;
