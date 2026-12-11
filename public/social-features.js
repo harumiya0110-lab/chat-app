@@ -139,9 +139,10 @@
   .chat-event-interest-summary{
     width:100%;
     margin-top:6px;
-    color:var(--chat-text-soft,#65726b);
+    color:#263a31!important;
     font-size:11px;
-    line-height:1.55;
+    font-weight:600;
+    line-height:1.6;
     overflow-wrap:anywhere;
   }
   body[data-rural-theme] .map-route-share .message-action-btn{
