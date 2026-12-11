@@ -23,7 +23,6 @@
     { key: 'thanks', label: '🙏', title: 'ありがとう' },
     { key: 'helpful', label: '👌', title: 'グッド' }
   ];
-  const EVENT_INTEREST_STORAGE_KEY = 'rural-event-interest:';
   const HELPABLE_EVENT_TYPE = '助け合い';
   const EVENT_EVENT_TYPE = 'イベント';
   const BLOCKED_KEY = 'rural-blocked-users-v1';
@@ -209,37 +208,57 @@
     } catch { return []; }
   }
 
-  function getEventInterestUserPrefix() {
-    const username = String(currentUsername || '').normalize('NFC').trim();
-    return username ? EVENT_INTEREST_STORAGE_KEY + encodeURIComponent(username) + ':' : '';
-  }
-
-  function getEventInterestKey(messageId) {
-    const id = String(messageId || '').trim();
-    const userPrefix = getEventInterestUserPrefix();
-    return id && userPrefix ? userPrefix + id : '';
+  function getEventInterestUsers(item) {
+    try {
+      const names = JSON.parse(item?.dataset?.eventInterestUsers || '[]');
+      return Array.isArray(names)
+        ? [...new Set(names.map(name => String(name || '').trim()).filter(Boolean))]
+        : [];
+    } catch {
+      return [];
+    }
   }
 
   function isEventInterested(item) {
-    const id = String(item?.dataset?.messageId || '').trim();
-    const key = getEventInterestKey(id);
-    if (!key || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return false;
-    try { return localStorage.getItem(key) === '1'; } catch { return false; }
+    const username = String(currentUsername || '').normalize('NFC').trim();
+    return Boolean(username) && getEventInterestUsers(item).some(name => name.normalize('NFC') === username);
   }
 
-  function setEventInterested(item, interested) {
+  function requestEventInterestStatus(item, force = false) {
     const id = String(item?.dataset?.messageId || '').trim();
-    const key = getEventInterestKey(id);
-    if (!key || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return false;
-    try {
-      if (interested) localStorage.setItem(key, '1');
-      else localStorage.removeItem(key);
+    if (!id || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return;
+    if (item.dataset.eventInterestLoading === '1') return;
+    if (item.dataset.eventInterestLoaded === '1' && !force) return;
 
-      window.dispatchEvent(new CustomEvent('rural-event-interest-changed', {
-        detail: { id, interested: Boolean(interested), source: 'chat' }
-      }));
-      return true;
-    } catch { return false; }
+    item.dataset.eventInterestLoading = '1';
+    socket.timeout(10000).emit('get-event-interest', { id }, (err, result) => {
+      item.dataset.eventInterestLoading = '0';
+      item.dataset.eventInterestLoaded = '1';
+      if (err || !result?.ok) {
+        item.dataset.eventInterestError = '1';
+        console.warn('チャットのイベント参加者取得に失敗しました:', result?.reason || err);
+      } else {
+        item.dataset.eventInterestError = '0';
+        item.dataset.eventInterestUsers = JSON.stringify(Array.isArray(result.users) ? result.users : []);
+        item.dataset.eventInterestCount = String(Number(result.count) || 0);
+      }
+      if (item.isConnected) renderReactionControls(item);
+    });
+  }
+
+  function applyEventInterestUpdateToMessage(data) {
+    const id = String(data?.id || '').trim();
+    if (!id) return;
+    const item = [...messagesEl.querySelectorAll('.message')].find(message =>
+      String(message.dataset.messageId || '').trim() === id
+    );
+    if (!item || item.dataset.eventType !== EVENT_EVENT_TYPE) return;
+    item.dataset.eventInterestUsers = JSON.stringify(Array.isArray(data.users) ? data.users : []);
+    item.dataset.eventInterestCount = String(Number(data.count) || item.dataset.eventInterestUsers.length);
+    item.dataset.eventInterestLoaded = '1';
+    item.dataset.eventInterestLoading = '0';
+    item.dataset.eventInterestError = '0';
+    renderReactionControls(item);
   }
 
   function isMeetingPost(item) {
@@ -367,6 +386,22 @@
       button.title = String(info?.title || '') + '（' + users.length + '人）';
       button.classList.toggle('active', Boolean(active));
     });
+
+    if (String(item.dataset.eventType || '').trim() === EVENT_EVENT_TYPE) {
+      let summary = host.querySelector('.chat-event-interest-summary');
+      if (!summary) {
+        summary = document.createElement('div');
+        summary.className = 'chat-event-interest-summary';
+        host.appendChild(summary);
+      }
+      const users = getEventInterestUsers(item);
+      const count = users.length;
+      const names = users.length
+        ? '参加者：' + users.slice(0, 20).join('、') + (users.length > 20 ? '、ほか' + (users.length - 20) + '人' : '')
+        : (item.dataset.eventInterestLoaded === '1' ? 'まだ登録した人はいません。' : '参加者を読み込んでいます…');
+      summary.textContent = '👥 行ってみたい：' + count + '人　' + names;
+      requestEventInterestStatus(item);
+    }
 
     host.querySelectorAll('[data-map-engagement]').forEach(button => {
       const action = button.dataset.mapEngagement;
@@ -841,16 +876,24 @@
 
     const engagement = button.dataset.mapEngagement;
     if (engagement === 'interest') {
-      const next = !isEventInterested(item);
       button.disabled = true;
-      const saved = setEventInterested(item, next);
-      button.disabled = false;
-      if (!saved) {
-        setStatusText('「行ってみたい」の保存に失敗しました。');
-        return;
-      }
-      renderReactionControls(item);
-      setStatusText(next ? '「行ってみたい」に登録しました。' : '「行ってみたい」を取り消しました。');
+      button.textContent = '更新中…';
+      socket.timeout(10000).emit('toggle-event-interest', { id }, (err, result) => {
+        if (err || !result?.ok) {
+          button.disabled = false;
+          renderReactionControls(item);
+          setStatusText(result?.reason === 'unauthorized'
+            ? 'チャットに参加してから登録してください。'
+            : '「行ってみたい」の更新に失敗しました。');
+          return;
+        }
+        item.dataset.eventInterestUsers = JSON.stringify(Array.isArray(result.users) ? result.users : []);
+        item.dataset.eventInterestCount = String(Number(result.count) || 0);
+        item.dataset.eventInterestLoaded = '1';
+        item.dataset.eventInterestError = '0';
+        renderReactionControls(item);
+        setStatusText(result.interested ? '「行ってみたい」に登録しました。' : '「行ってみたい」を取り消しました。');
+      });
       return;
     }
 
@@ -1208,6 +1251,10 @@
     markUnread(data);
     scheduleClusterRefresh();
   });
+  socket.on('event-interest-updated', data => {
+    applyEventInterestUpdateToMessage(data);
+  });
+
   socket.on('message-reactions-updated',data=>{
     const id=String(data?.id||'').trim(); if(!id)return;
     const item=messagesEl.querySelector(`.message[data-message-id="${CSS.escape(id)}"]`);
