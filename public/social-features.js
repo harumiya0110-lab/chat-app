@@ -221,6 +221,10 @@
     try {
       if (interested) localStorage.setItem(EVENT_INTEREST_STORAGE_KEY + id, '1');
       else localStorage.removeItem(EVENT_INTEREST_STORAGE_KEY + id);
+
+      window.dispatchEvent(new CustomEvent('rural-event-interest-changed', {
+        detail: { id, interested: Boolean(interested), source: 'chat' }
+      }));
       return true;
     } catch { return false; }
   }
@@ -1140,6 +1144,25 @@
 
   unreadBtn?.addEventListener('click',()=>{resetUnread();messagesEl.scrollTo({top:messagesEl.scrollHeight,behavior:'smooth'});});
   messagesEl.addEventListener('scroll',()=>{if(isNearBottom()) resetUnread();});
+  function refreshChatEventInterest(messageId) {
+    const id = String(messageId || '').trim();
+    if (!id) return;
+    const item = [...messagesEl.querySelectorAll('.message')].find(message =>
+      String(message.dataset.messageId || '').trim() === id
+    );
+    if (item && item.dataset.eventType === EVENT_EVENT_TYPE) renderReactionControls(item);
+  }
+
+  window.addEventListener('rural-event-interest-changed', event => {
+    refreshChatEventInterest(event.detail?.id);
+  });
+
+  window.addEventListener('storage', event => {
+    const key = String(event.key || '');
+    if (!key.startsWith(EVENT_INTEREST_STORAGE_KEY)) return;
+    refreshChatEventInterest(key.slice(EVENT_INTEREST_STORAGE_KEY.length));
+  });
+
   messagesEl.addEventListener('click',handleMessageAction);
   messagesEl.addEventListener('click',handleMessageClick);
   messagesEl.addEventListener('keydown',event=>{
