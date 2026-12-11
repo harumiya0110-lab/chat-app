@@ -209,18 +209,31 @@
     } catch { return []; }
   }
 
+  function getEventInterestUserPrefix() {
+    const username = String(currentUsername || '').normalize('NFC').trim();
+    return username ? EVENT_INTEREST_STORAGE_KEY + encodeURIComponent(username) + ':' : '';
+  }
+
+  function getEventInterestKey(messageId) {
+    const id = String(messageId || '').trim();
+    const userPrefix = getEventInterestUserPrefix();
+    return id && userPrefix ? userPrefix + id : '';
+  }
+
   function isEventInterested(item) {
     const id = String(item?.dataset?.messageId || '').trim();
-    if (!id || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return false;
-    try { return localStorage.getItem(EVENT_INTEREST_STORAGE_KEY + id) === '1'; } catch { return false; }
+    const key = getEventInterestKey(id);
+    if (!key || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return false;
+    try { return localStorage.getItem(key) === '1'; } catch { return false; }
   }
 
   function setEventInterested(item, interested) {
     const id = String(item?.dataset?.messageId || '').trim();
-    if (!id || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return false;
+    const key = getEventInterestKey(id);
+    if (!key || item?.dataset?.eventType !== EVENT_EVENT_TYPE) return false;
     try {
-      if (interested) localStorage.setItem(EVENT_INTEREST_STORAGE_KEY + id, '1');
-      else localStorage.removeItem(EVENT_INTEREST_STORAGE_KEY + id);
+      if (interested) localStorage.setItem(key, '1');
+      else localStorage.removeItem(key);
 
       window.dispatchEvent(new CustomEvent('rural-event-interest-changed', {
         detail: { id, interested: Boolean(interested), source: 'chat' }
@@ -1159,8 +1172,9 @@
 
   window.addEventListener('storage', event => {
     const key = String(event.key || '');
-    if (!key.startsWith(EVENT_INTEREST_STORAGE_KEY)) return;
-    refreshChatEventInterest(key.slice(EVENT_INTEREST_STORAGE_KEY.length));
+    const userPrefix = getEventInterestUserPrefix();
+    if (!userPrefix || !key.startsWith(userPrefix)) return;
+    refreshChatEventInterest(key.slice(userPrefix.length));
   });
 
   messagesEl.addEventListener('click',handleMessageAction);
