@@ -136,6 +136,14 @@
   .map-route-share .message-action-btn{
     flex:0 0 auto;
   }
+  .chat-event-interest-summary{
+    width:100%;
+    margin-top:6px;
+    color:var(--chat-text-soft,#65726b);
+    font-size:11px;
+    line-height:1.55;
+    overflow-wrap:anywhere;
+  }
   body[data-rural-theme] .map-route-share .message-action-btn{
     background:var(--integrated-chat-bg)!important;
     color:var(--theme-text)!important;
@@ -398,7 +406,9 @@
       const count = users.length;
       const names = users.length
         ? '参加者：' + users.slice(0, 20).join('、') + (users.length > 20 ? '、ほか' + (users.length - 20) + '人' : '')
-        : (item.dataset.eventInterestLoaded === '1' ? 'まだ登録した人はいません。' : '参加者を読み込んでいます…');
+        : (item.dataset.eventInterestError === '1'
+          ? '参加者情報を取得できませんでした。'
+          : item.dataset.eventInterestLoaded === '1' ? 'まだ登録した人はいません。' : '参加者を読み込んでいます…');
       summary.textContent = '👥 行ってみたい：' + count + '人　' + names;
       requestEventInterestStatus(item);
     }
@@ -1200,26 +1210,6 @@
 
   unreadBtn?.addEventListener('click',()=>{resetUnread();messagesEl.scrollTo({top:messagesEl.scrollHeight,behavior:'smooth'});});
   messagesEl.addEventListener('scroll',()=>{if(isNearBottom()) resetUnread();});
-  function refreshChatEventInterest(messageId) {
-    const id = String(messageId || '').trim();
-    if (!id) return;
-    const item = [...messagesEl.querySelectorAll('.message')].find(message =>
-      String(message.dataset.messageId || '').trim() === id
-    );
-    if (item && item.dataset.eventType === EVENT_EVENT_TYPE) renderReactionControls(item);
-  }
-
-  window.addEventListener('rural-event-interest-changed', event => {
-    refreshChatEventInterest(event.detail?.id);
-  });
-
-  window.addEventListener('storage', event => {
-    const key = String(event.key || '');
-    const userPrefix = getEventInterestUserPrefix();
-    if (!userPrefix || !key.startsWith(userPrefix)) return;
-    refreshChatEventInterest(key.slice(userPrefix.length));
-  });
-
   messagesEl.addEventListener('click',handleMessageAction);
   messagesEl.addEventListener('click',handleMessageClick);
   messagesEl.addEventListener('keydown',event=>{
