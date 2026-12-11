@@ -87,8 +87,8 @@ function normalizeMessage(data) {
     ? [...new Set(value.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, 50)))].slice(0, 100)
     : [];
   const cleanReactionUsers = value => value && typeof value === 'object'
-    ? Object.fromEntries(['like', 'helpful', 'thanks'].map(key => [key, cleanList(value[key])]))
-    : { like: [], helpful: [], thanks: [] };
+    ? Object.fromEntries(['like', 'thanks'].map(key => [key, cleanList(value[key])]))
+    : { like: [], thanks: [] };
   const replyToId = typeof data?.replyToId === 'string' ? data.replyToId.trim().slice(0, 120) : '';
   const replyToUsername = typeof data?.replyToUsername === 'string' ? data.replyToUsername.trim().slice(0, 50) : '';
   const replyToText = typeof data?.replyToText === 'string' ? data.replyToText.trim().slice(0, 200) : '';
@@ -862,12 +862,12 @@ SocketIOServer.prototype.on = function(eventName, listener) {
     socket.on('toggle-reaction', async (payload = {}, ack) => {
       const username = usernameBySocketId.get(socket.id);
       const id = typeof payload.id === 'string' ? payload.id.trim() : '';
-      const reaction = ['like', 'helpful', 'thanks'].includes(payload.reaction) ? payload.reaction : '';
+      const reaction = ['like', 'thanks'].includes(payload.reaction) ? payload.reaction : '';
       if (!username || !id || !reaction) return typeof ack === 'function' && ack({ ok: false, reason: 'unauthorized' });
       try {
         const saved = await getSavedMessage(id);
         if (!saved) return typeof ack === 'function' && ack({ ok: false, reason: 'not-found' });
-        const reactions = saved.reactions && typeof saved.reactions === 'object' ? saved.reactions : { like: [], helpful: [], thanks: [] };
+        const reactions = saved.reactions && typeof saved.reactions === 'object' ? saved.reactions : { like: [], thanks: [] };
         const users = Array.isArray(reactions[reaction]) ? [...reactions[reaction]] : [];
         const index = users.indexOf(username);
         if (index >= 0) users.splice(index, 1);
